@@ -1,0 +1,27 @@
+# Dependencies & build artifacts
+node_modules/
+desktop/frontend/dist/
+desktop/frontend/package.json.md5
+desktop/frontend/tsconfig.tsbuildinfo
+desktop/build/bin/
+
+# Android build outputs & local SDK pointer
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+*.iml
+
+# OS / Editor
+.DS_Store
+*.swp
+*.swo
+.idea/
+.vscode/
+
+# Runtime local data
+.bridge/
+*.db
+*.db-wal
+*.db-shm
