@@ -1,0 +1,70 @@
+import type {
+  ClipboardEntry,
+  DiagnosticReport,
+  DiscoveredPeer,
+  LocalIdentityInfo,
+  PairResponse,
+  PendingSession,
+  QRResult,
+  Settings,
+  TransferRecord,
+  TrustedDevice,
+} from '../types';
+
+declare global {
+  interface Window {
+    go?: {
+      main?: {
+        App?: Record<string, (...args: unknown[]) => Promise<unknown>>;
+      };
+    };
+    runtime?: {
+      EventsOn: (eventName: string, callback: (data: unknown) => void) => () => void;
+      OnFileDrop?: (callback: (x: number, y: number, paths: string[]) => void, useDropTarget: boolean) => void;
+    };
+  }
+}
+
+export const isWailsRuntime = (): boolean => Boolean(window.go?.main?.App);
+
+async function invoke<T>(method: string, ...args: unknown[]): Promise<T> {
+  const fn = window.go?.main?.App?.[method];
+  if (!fn) {
+    throw new Error(`Wails backend unavailable (${method})`);
+  }
+  return (await fn(...args)) as T;
+}
+
+export const bridgeApi = {
+  getIdentity: () => invoke<LocalIdentityInfo>('GetIdentity'),
+  getSettings: () => invoke<Settings>('GetSettings'),
+  updateSettings: (s: Settings) => invoke<void>('UpdateSettings', s),
+  chooseDownloadDir: () => invoke<string>('ChooseDownloadDir'),
+  generateQR: () => invoke<QRResult>('GenerateQR'),
+  pairByQR: (rawUri: string) => invoke<PairResponse>('PairByQR', rawUri),
+  pairManual: (addr: string, pin: string) => invoke<PairResponse>('PairManual', addr, pin),
+  confirmPendingPairing: (sessionId: string) => invoke<TrustedDevice>('ConfirmPendingPairing', sessionId),
+  rejectPendingPairing: (sessionId: string) => invoke<void>('RejectPendingPairing', sessionId),
+  listPendingPairings: () => invoke<PendingSession[]>('ListPendingPairings'),
+  listDiscoveredPeers: () => invoke<DiscoveredPeer[]>('ListDiscoveredPeers'),
+  probeEndpoint: (addr: string) => invoke<DiagnosticReport>('ProbeEndpoint', addr),
+  listTrustedDevices: (includeRevoked = false) => invoke<TrustedDevice[]>('ListTrustedDevices', includeRevoked),
+  updateTrustedDevice: (d: TrustedDevice) => invoke<void>('UpdateTrustedDevice', d),
+  revokeDevice: (deviceId: string) => invoke<void>('RevokeDevice', deviceId),
+  deleteDevice: (deviceId: string) => invoke<void>('DeleteDevice', deviceId),
+  selectFilesAndSend: (deviceId: string) => invoke<TransferRecord | null>('SelectFilesAndSend', deviceId),
+  selectFolderAndSend: (deviceId: string) => invoke<TransferRecord | null>('SelectFolderAndSend', deviceId),
+  sendPaths: (deviceId: string, paths: string[]) => invoke<TransferRecord>('SendPaths', deviceId, paths),
+  sendText: (deviceId: string, text: string) => invoke<TransferRecord>('SendText', deviceId, text),
+  respondIncomingTransfer: (transferId: string, accept: boolean, policy: string) =>
+    invoke<TransferRecord>('RespondIncomingTransfer', transferId, accept, policy),
+  pauseTransfer: (transferId: string) => invoke<void>('PauseTransfer', transferId),
+  resumeTransfer: (transferId: string) => invoke<void>('ResumeTransfer', transferId),
+  cancelTransfer: (transferId: string) => invoke<void>('CancelTransfer', transferId),
+  listTransfers: (query = '', limit = 100) => invoke<TransferRecord[]>('ListTransfers', query, limit),
+  pushClipboard: (deviceId: string, content: string) => invoke<ClipboardEntry>('PushClipboard', deviceId, content),
+  setClipboardPaused: (paused: boolean) => invoke<void>('SetClipboardPaused', paused),
+  isClipboardPaused: () => invoke<boolean>('IsClipboardPaused'),
+  listClipboardHistory: (limit = 50) => invoke<ClipboardEntry[]>('ListClipboardHistory', limit),
+  openTransferLocation: (targetPath: string) => invoke<void>('OpenTransferLocation', targetPath),
+};

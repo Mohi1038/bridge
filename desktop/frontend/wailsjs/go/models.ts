@@ -1,0 +1,432 @@
+export namespace bridge {
+	
+	export class LocalIdentityInfo {
+	    deviceId: string;
+	    shortFingerprint: string;
+	    publicKeyB64: string;
+	    certSha256: string;
+	    name: string;
+	    os: string;
+	    port: number;
+	    endpoints: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new LocalIdentityInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.deviceId = source["deviceId"];
+	        this.shortFingerprint = source["shortFingerprint"];
+	        this.publicKeyB64 = source["publicKeyB64"];
+	        this.certSha256 = source["certSha256"];
+	        this.name = source["name"];
+	        this.os = source["os"];
+	        this.port = source["port"];
+	        this.endpoints = source["endpoints"];
+	    }
+	}
+	export class QRResult {
+	    payload: pairing.QRPayload;
+	    uri: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new QRResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.payload = this.convertValues(source["payload"], pairing.QRPayload);
+	        this.uri = source["uri"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+}
+
+export namespace discovery {
+	
+	export class DiagnosticReport {
+	    address: string;
+	    tcpReachable: boolean;
+	    tcpLatencyMs: number;
+	    tls13Verified: boolean;
+	    peerId?: string;
+	    peerName?: string;
+	    certSha256?: string;
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiagnosticReport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.address = source["address"];
+	        this.tcpReachable = source["tcpReachable"];
+	        this.tcpLatencyMs = source["tcpLatencyMs"];
+	        this.tls13Verified = source["tls13Verified"];
+	        this.peerId = source["peerId"];
+	        this.peerName = source["peerName"];
+	        this.certSha256 = source["certSha256"];
+	        this.error = source["error"];
+	    }
+	}
+	export class DiscoveredPeer {
+	    deviceId: string;
+	    shortId: string;
+	    name: string;
+	    os: string;
+	    publicKeyB64?: string;
+	    certSha256?: string;
+	    addresses: string[];
+	    port: number;
+	    source: string;
+	    online: boolean;
+	    lastSeenAt: number;
+	    latencyMs?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiscoveredPeer(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.deviceId = source["deviceId"];
+	        this.shortId = source["shortId"];
+	        this.name = source["name"];
+	        this.os = source["os"];
+	        this.publicKeyB64 = source["publicKeyB64"];
+	        this.certSha256 = source["certSha256"];
+	        this.addresses = source["addresses"];
+	        this.port = source["port"];
+	        this.source = source["source"];
+	        this.online = source["online"];
+	        this.lastSeenAt = source["lastSeenAt"];
+	        this.latencyMs = source["latencyMs"];
+	    }
+	}
+
+}
+
+export namespace pairing {
+	
+	export class PairResponse {
+	    deviceId: string;
+	    name: string;
+	    os: string;
+	    publicKeyB64: string;
+	    certSha256: string;
+	    nonce: string;
+	    sas: string;
+	    autoApproved: boolean;
+	    sessionId: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PairResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.deviceId = source["deviceId"];
+	        this.name = source["name"];
+	        this.os = source["os"];
+	        this.publicKeyB64 = source["publicKeyB64"];
+	        this.certSha256 = source["certSha256"];
+	        this.nonce = source["nonce"];
+	        this.sas = source["sas"];
+	        this.autoApproved = source["autoApproved"];
+	        this.sessionId = source["sessionId"];
+	    }
+	}
+	export class PendingSession {
+	    sessionId: string;
+	    peer: storage.TrustedDevice;
+	    sas: string;
+	    peerNonce: string;
+	    localNonce: string;
+	    createdAt: number;
+	    expiresAt: number;
+	    confirmed: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new PendingSession(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.peer = this.convertValues(source["peer"], storage.TrustedDevice);
+	        this.sas = source["sas"];
+	        this.peerNonce = source["peerNonce"];
+	        this.localNonce = source["localNonce"];
+	        this.createdAt = source["createdAt"];
+	        this.expiresAt = source["expiresAt"];
+	        this.confirmed = source["confirmed"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class QRPayload {
+	    v: number;
+	    deviceId: string;
+	    name: string;
+	    os: string;
+	    publicKeyB64: string;
+	    certSha256: string;
+	    endpoints: string[];
+	    nonce: string;
+	    expiresAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new QRPayload(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.v = source["v"];
+	        this.deviceId = source["deviceId"];
+	        this.name = source["name"];
+	        this.os = source["os"];
+	        this.publicKeyB64 = source["publicKeyB64"];
+	        this.certSha256 = source["certSha256"];
+	        this.endpoints = source["endpoints"];
+	        this.nonce = source["nonce"];
+	        this.expiresAt = source["expiresAt"];
+	    }
+	}
+
+}
+
+export namespace storage {
+	
+	export class ClipboardEntry {
+	    id: string;
+	    peerDeviceId: string;
+	    peerName: string;
+	    direction: string;
+	    contentType: string;
+	    content: string;
+	    sha256: string;
+	    createdAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ClipboardEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.peerDeviceId = source["peerDeviceId"];
+	        this.peerName = source["peerName"];
+	        this.direction = source["direction"];
+	        this.contentType = source["contentType"];
+	        this.content = source["content"];
+	        this.sha256 = source["sha256"];
+	        this.createdAt = source["createdAt"];
+	    }
+	}
+	export class Settings {
+	    deviceName: string;
+	    downloadDir: string;
+	    port: number;
+	    conflictPolicy: string;
+	    autoAcceptTrusted: boolean;
+	    clipboardSync: boolean;
+	    quietMode: boolean;
+	    launchAtStartup: boolean;
+	    excludedClipboardApps: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new Settings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.deviceName = source["deviceName"];
+	        this.downloadDir = source["downloadDir"];
+	        this.port = source["port"];
+	        this.conflictPolicy = source["conflictPolicy"];
+	        this.autoAcceptTrusted = source["autoAcceptTrusted"];
+	        this.clipboardSync = source["clipboardSync"];
+	        this.quietMode = source["quietMode"];
+	        this.launchAtStartup = source["launchAtStartup"];
+	        this.excludedClipboardApps = source["excludedClipboardApps"];
+	    }
+	}
+	export class TransferItem {
+	    id: string;
+	    transferId: string;
+	    itemIndex: number;
+	    relPath: string;
+	    sourcePath?: string;
+	    sizeBytes: number;
+	    sha256Expected: string;
+	    sha256Actual?: string;
+	    chunkSize: number;
+	    totalChunks: number;
+	    receivedChunks: number;
+	    stagingPath?: string;
+	    finalPath?: string;
+	    mimeType?: string;
+	    textContent?: string;
+	    status: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new TransferItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.transferId = source["transferId"];
+	        this.itemIndex = source["itemIndex"];
+	        this.relPath = source["relPath"];
+	        this.sourcePath = source["sourcePath"];
+	        this.sizeBytes = source["sizeBytes"];
+	        this.sha256Expected = source["sha256Expected"];
+	        this.sha256Actual = source["sha256Actual"];
+	        this.chunkSize = source["chunkSize"];
+	        this.totalChunks = source["totalChunks"];
+	        this.receivedChunks = source["receivedChunks"];
+	        this.stagingPath = source["stagingPath"];
+	        this.finalPath = source["finalPath"];
+	        this.mimeType = source["mimeType"];
+	        this.textContent = source["textContent"];
+	        this.status = source["status"];
+	    }
+	}
+	export class TransferRecord {
+	    id: string;
+	    direction: string;
+	    kind: string;
+	    peerDeviceId: string;
+	    peerName: string;
+	    peerAddr?: string;
+	    status: string;
+	    conflictPolicy: string;
+	    totalBytes: number;
+	    transferredBytes: number;
+	    totalFiles: number;
+	    speedBytesPerSec: number;
+	    errorMsg?: string;
+	    createdAt: number;
+	    updatedAt: number;
+	    completedAt?: number;
+	    items?: TransferItem[];
+	
+	    static createFrom(source: any = {}) {
+	        return new TransferRecord(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.direction = source["direction"];
+	        this.kind = source["kind"];
+	        this.peerDeviceId = source["peerDeviceId"];
+	        this.peerName = source["peerName"];
+	        this.peerAddr = source["peerAddr"];
+	        this.status = source["status"];
+	        this.conflictPolicy = source["conflictPolicy"];
+	        this.totalBytes = source["totalBytes"];
+	        this.transferredBytes = source["transferredBytes"];
+	        this.totalFiles = source["totalFiles"];
+	        this.speedBytesPerSec = source["speedBytesPerSec"];
+	        this.errorMsg = source["errorMsg"];
+	        this.createdAt = source["createdAt"];
+	        this.updatedAt = source["updatedAt"];
+	        this.completedAt = source["completedAt"];
+	        this.items = this.convertValues(source["items"], TransferItem);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class TrustedDevice {
+	    deviceId: string;
+	    name: string;
+	    os: string;
+	    publicKeyB64: string;
+	    certSha256: string;
+	    lastIp: string;
+	    port: number;
+	    favorite: boolean;
+	    autoAccept: boolean;
+	    allowClipboard: boolean;
+	    revoked: boolean;
+	    pairedAt: number;
+	    lastSeenAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new TrustedDevice(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.deviceId = source["deviceId"];
+	        this.name = source["name"];
+	        this.os = source["os"];
+	        this.publicKeyB64 = source["publicKeyB64"];
+	        this.certSha256 = source["certSha256"];
+	        this.lastIp = source["lastIp"];
+	        this.port = source["port"];
+	        this.favorite = source["favorite"];
+	        this.autoAccept = source["autoAccept"];
+	        this.allowClipboard = source["allowClipboard"];
+	        this.revoked = source["revoked"];
+	        this.pairedAt = source["pairedAt"];
+	        this.lastSeenAt = source["lastSeenAt"];
+	    }
+	}
+
+}
+

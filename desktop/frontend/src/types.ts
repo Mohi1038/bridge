@@ -1,0 +1,154 @@
+export type ConflictPolicy = 'rename' | 'skip' | 'replace' | 'keep_both';
+
+export type TransferStatus =
+  | 'pending_approval'
+  | 'queued'
+  | 'in_progress'
+  | 'paused'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'rejected';
+
+export interface LocalIdentityInfo {
+  deviceId: string;
+  shortFingerprint: string;
+  publicKeyB64: string;
+  certSha256: string;
+  name: string;
+  os: string;
+  port: number;
+  endpoints: string[];
+}
+
+export interface Settings {
+  deviceName: string;
+  downloadDir: string;
+  port: number;
+  conflictPolicy: ConflictPolicy;
+  autoAcceptTrusted: boolean;
+  clipboardSync: boolean;
+  quietMode: boolean;
+  launchAtStartup: boolean;
+  excludedClipboardApps: string[];
+}
+
+export interface TrustedDevice {
+  deviceId: string;
+  name: string;
+  os: string;
+  publicKeyB64: string;
+  certSha256: string;
+  lastIp: string;
+  port: number;
+  favorite: boolean;
+  autoAccept: boolean;
+  allowClipboard: boolean;
+  revoked: boolean;
+  pairedAt: number;
+  lastSeenAt: number;
+}
+
+export interface DiscoveredPeer {
+  deviceId: string;
+  shortId: string;
+  name: string;
+  os: string;
+  publicKeyB64?: string;
+  certSha256?: string;
+  addresses: string[];
+  port: number;
+  source: string;
+  online: boolean;
+  lastSeenAt: number;
+  latencyMs?: number;
+}
+
+export interface TransferItem {
+  id: string;
+  transferId: string;
+  itemIndex: number;
+  relPath: string;
+  sourcePath?: string;
+  sizeBytes: number;
+  sha256Expected: string;
+  sha256Actual?: string;
+  chunkSize: number;
+  totalChunks: number;
+  receivedChunks: number;
+  finalPath?: string;
+  mimeType?: string;
+  textContent?: string;
+  status: string;
+}
+
+export interface TransferRecord {
+  id: string;
+  direction: 'send' | 'receive';
+  kind: 'file' | 'folder' | 'text' | 'url';
+  peerDeviceId: string;
+  peerName: string;
+  peerAddr?: string;
+  status: TransferStatus;
+  conflictPolicy: ConflictPolicy;
+  totalBytes: number;
+  transferredBytes: number;
+  totalFiles: number;
+  speedBytesPerSec: number;
+  errorMsg?: string;
+  createdAt: number;
+  updatedAt: number;
+  completedAt?: number;
+  items?: TransferItem[];
+}
+
+export interface ClipboardEntry {
+  id: string;
+  peerDeviceId: string;
+  peerName: string;
+  direction: 'sent' | 'received' | 'local';
+  contentType: 'text' | 'url' | 'code';
+  content: string;
+  sha256: string;
+  createdAt: number;
+}
+
+export interface QRResult {
+  payload: {
+    v: number;
+    deviceId: string;
+    name: string;
+    os: string;
+    endpoints: string[];
+    expiresAt: number;
+  };
+  uri: string;
+}
+
+export interface PairResponse {
+  deviceId: string;
+  name: string;
+  os: string;
+  sas: string;
+  autoApproved: boolean;
+  sessionId: string;
+}
+
+export interface PendingSession {
+  sessionId: string;
+  peer: TrustedDevice;
+  sas: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface DiagnosticReport {
+  address: string;
+  tcpReachable: boolean;
+  tcpLatencyMs: number;
+  tls13Verified: boolean;
+  peerId?: string;
+  peerName?: string;
+  certSha256?: string;
+  error?: string;
+}

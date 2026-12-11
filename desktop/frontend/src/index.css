@@ -1,0 +1,152 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --bg-canvas: #090909;
+  --bg-surface: #151515;
+  --bg-elevated: #1c1c1c;
+  --border-subtle: #292929;
+  --border-strong: #3d3d3d;
+  --text-primary: #f5f5f5;
+  --text-secondary: #999999;
+  --accent-success: #2e9e6b;
+  --accent-warning: #d4943a;
+  --accent-danger: #c85a5a;
+  --focus-ring: #f5f5f5;
+  scrollbar-color: #3d3d3d #090909;
+  accent-color: #2e9e6b;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-canvas: #f7f7f7;
+  --bg-surface: #ffffff;
+  --bg-elevated: #efefef;
+  --border-subtle: #dcdcdc;
+  --border-strong: #b8b8b8;
+  --text-primary: #111111;
+  --text-secondary: #595959;
+  --accent-success: #1e7a4e;
+  --accent-warning: #a66c1c;
+  --accent-danger: #a83c3c;
+  --focus-ring: #111111;
+  scrollbar-color: #b8b8b8 #f7f7f7;
+}
+
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: var(--bg-canvas);
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-strong);
+    border-radius: 4px;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.mono {
+  font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+}
+
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Native <dialog> top-layer modal discipline */
+dialog {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 0;
+  margin: auto;
+  max-width: min(560px, calc(100vw - 32px));
+  width: 100%;
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 0.72);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Semantic <progress> bar */
+progress.bridge-progress {
+  appearance: none;
+  border: 0 solid;
+  width: 100%;
+  height: 4px;
+  border-radius: 9999px;
+  overflow: clip;
+  background: var(--bg-elevated);
+}
+
+progress.bridge-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+progress.bridge-progress::-webkit-progress-value {
+  background: var(--accent-success);
+  border-radius: 9999px;
+  transition: inline-size 0.2s ease;
+}
+
+progress.bridge-progress::-moz-progress-bar {
+  background: var(--accent-success);
+  border-radius: 9999px;
+}
+
+/* Visually hidden utility for accessibility announcements */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+@media (forced-colors: active) {
+  dialog,
+  .bridge-border {
+    border: 1px solid CanvasText;
+  }
+}
+
+.wails-drag {
+  --wails-draggable: drag;
+}
+
+.wails-nodrag {
+  --wails-draggable: no-drag;
+}
