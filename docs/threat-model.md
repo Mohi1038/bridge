@@ -1,0 +1,29 @@
+# Bridge Threat Model & Security Controls
+
+**Scope:** Local-area network (LAN / Wi-Fi / Hotspot) peer-to-peer connectivity between macOS, Windows, Linux, and Android devices.
+
+---
+
+## 1. Threat Assumptions
+
+Bridge assumes:
+- The local Wi-Fi/LAN is **untrusted** (rogue peers, ARP/mDNS spoofing, passive sniffing, captive portals, or MITM proxies may exist).
+- Senders—even once paired—must not be able to write outside the user's configured download directory or exhaust unbounded memory/disk without user consent.
+- Clipboard content often contains high-value credentials (OTPs, API tokens, private keys, password-manager entries) that must never be silently leaked.
+
+---
+
+## 2. Attack Surface & Mitigations
+
+| Threat | Mitigation Implemented in Bridge |
+| :--- | :--- |
+| **Passive Eavesdropping on LAN** | TLS 1.3 enforced (`MinVersion: tls.VersionTLS13`) with `X25519MLKEM768` / `X25519` forward-secret key exchange and AEAD ciphers. |
+| **Active MITM / mDNS Spoofing** | Every device certificate embeds `URI:bridge://<SHA256(Ed25519PubKey)>` signed by the Ed25519 key. Peer certificates are pinned by SHA-256 (`certSha256`) and verified via out-of-band QR or 6-digit HKDF-SHA256 SAS confirmation. |
+| **QR Token Replay** | Single-use 128-bit `nonce` with 5-minute TTL; deleted atomically upon first consumption (`pairing.Manager.HandleIncomingRequest`). |
+| **Pairing Brute Force / Flood** | Per-source-IP sliding window rate limiter (`maxPairingAttempts = 8 / 60s`), constant-time PIN comparison (`crypto/subtle`). |
+| **Stolen / Lost Device** | Instant one-click revocation (`RevokeDevice`) sets `revoked = 1` in SQLite, drops active WebSocket/HTTP client pools, and rejects all subsequent mTLS requests (`403 Forbidden`). |
+| **Path Traversal (`../`, Symlinks, Reserved Names)** | `transfer.SanitizeRelativePath` blocks `..`, leading `/`, Windows drive letters, null bytes, control chars, and `CON/PRN/NUL/COM*/LPT*`; `ResolveSafeDestination` resolves canonical paths via `EvalSymlinks` and forbids escaping `DownloadDir`. |
+| **Corrupted / Tampered Transfers** | Per-chunk `X-Chunk-SHA256` verification before disk write + full-file streaming SHA-256 check in `PromoteStagedFile` before atomic move out of `.bridge-staging`. |
+| **Unsolicited File Drops** | Transfers from peers without explicit `autoAccept` enter `pending_approval` and never touch the user's destination folder until accepted. |
+| **Clipboard Credential Leakage** | Clipboard sync is strictly opt-in (`clipboardSync: false` default) + per-device permission (`allowClipboard`). `clipboard.CheckSensitivity` blocks API keys (`sk-`, `ghp_`, `AKIA`, `AIza`), JWTs, PEM private keys, OTP codes, Luhn-valid card numbers, and excluded password managers (1Password, Bitwarden, Keychain Access, KeePassXC). |
+| **Memory / Payload DoS** | Bounded JSON request reader (`2 MiB`), bounded header size (`64 KiB`), bounded chunk upload (`<= item.ChunkSize`), and max manifest item count (`50,000`). |
