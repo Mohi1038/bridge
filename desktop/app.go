@@ -1,0 +1,219 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	goruntime "runtime"
+	"time"
+
+	"github.com/bridge-connect/bridge/core/pkg/bridge"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+// App exposes Bridge Core Engine capabilities to the Wails React frontend.
+type App struct {
+	ctx    context.Context
+	engine *bridge.Engine
+}
+
+// NewApp creates a new App instance.
+func NewApp() *App {
+	return &App{}
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+
+	eng, err := bridge.NewEngine(bridge.Config{})
+	if err != nil {
+		runtime.LogErrorf(ctx, "bridge init error: %v", err)
+		return
+	}
+	a.engine = eng
+	a.engine.Subscribe(func(ev bridge.Event) {
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, ev.Type, ev.Payload)
+		}
+	})
+	if err := a.engine.Start(ctx); err != nil {
+		runtime.LogErrorf(ctx, "bridge start error: %v", err)
+	}
+}
+
+func (a *App) shutdown(ctx context.Context) {
+	if a.engine != nil {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = a.engine.Stop(stopCtx)
+	}
+}
+
+func (a *App) GetIdentity() (bridge.LocalIdentityInfo, error) {
+	if a.engine == nil {
+		return bridge.LocalIdentityInfo{}, fmt.Errorf("engine not initialized")
+	}
+	return a.engine.Identity(), nil
+}
+
+func (a *App) GetSettings() (bridge.Settings, error) {
+	if a.engine == nil {
+		return bridge.Settings{}, fmt.Errorf("engine not initialized")
+	}
+	return a.engine.GetSettings(), nil
+}
+
+func (a *App) UpdateSettings(s bridge.Settings) error {
+	return a.engine.UpdateSettings(s)
+}
+
+func (a *App) ChooseDownloadDir() (string, error) {
+	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+		Title:                "Select Bridge Download Folder",
+		CanCreateDirectories: true,
+	})
+	if err != nil || dir == "" {
+		return "", err
+	}
+	s := a.engine.GetSettings()
+	s.DownloadDir = dir
+	if err := a.engine.UpdateSettings(s); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+func (a *App) GenerateQR() (bridge.QRResult, error) {
+	return a.engine.GenerateQR()
+}
+
+func (a *App) PairByQR(rawURI string) (bridge.PairResponse, error) {
+	return a.engine.PairByQR(a.ctx, rawURI)
+}
+
+func (a *App) PairManual(addr, pin string) (bridge.PairResponse, error) {
+	return a.engine.PairManual(a.ctx, addr, pin)
+}
+
+func (a *App) ConfirmPendingPairing(sessionID string) (bridge.TrustedDevice, error) {
+	return a.engine.ConfirmPendingPairing(sessionID)
+}
+
+func (a *App) RejectPendingPairing(sessionID string) {
+	a.engine.RejectPendingPairing(sessionID)
+}
+
+func (a *App) ListPendingPairings() []bridge.PendingSession {
+	if a.engine == nil {
+		return nil
+	}
+	return a.engine.ListPendingPairings()
+}
+
+func (a *App) ListDiscoveredPeers() []bridge.DiscoveredPeer {
+	if a.engine == nil {
+		return nil
+	}
+	return a.engine.ListDiscoveredPeers()
+}
+
+func (a *App) ProbeEndpoint(addr string) (bridge.DiagnosticReport, error) {
+	_, report, err := a.engine.ProbeEndpoint(a.ctx, addr)
+	return report, err
+}
+
+func (a *App) ListTrustedDevices(includeRevoked bool) ([]bridge.TrustedDevice, error) {
+	return a.engine.ListTrustedDevices(includeRevoked)
+}
+
+func (a *App) UpdateTrustedDevice(d bridge.TrustedDevice) error {
+	return a.engine.UpdateTrustedDevice(d)
+}
+
+func (a *App) RevokeDevice(deviceID string) error {
+	return a.engine.RevokeDevice(deviceID)
+}
+
+func (a *App) DeleteDevice(deviceID string) error {
+	return a.engine.DeleteDevice(deviceID)
+}
+
+func (a *App) SelectFilesAndSend(deviceID string) (*bridge.TransferRecord, error) {
+	files, err := runtime.OpenMultipleFilesDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "Select Files to Send via Bridge",
+	})
+	if err != nil || len(files) == 0 {
+		return nil, err
+	}
+	return a.engine.SendFiles(a.ctx, deviceID, files)
+}
+
+func (a *App) SelectFolderAndSend(deviceID string) (*bridge.TransferRecord, error) {
+	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "Select Folder to Send via Bridge",
+	})
+	if err != nil || dir == "" {
+		return nil, err
+	}
+	return a.engine.SendFiles(a.ctx, deviceID, []string{dir})
+}
+
+func (a *App) SendPaths(deviceID string, paths []string) (*bridge.TransferRecord, error) {
+	return a.engine.SendFiles(a.ctx, deviceID, paths)
+}
+
+func (a *App) SendText(deviceID, text string) (*bridge.TransferRecord, error) {
+	return a.engine.SendText(a.ctx, deviceID, text)
+}
+
+func (a *App) RespondIncomingTransfer(transferID string, accept bool, policy string) (*bridge.TransferRecord, error) {
+	return a.engine.RespondIncomingTransfer(transferID, accept, bridge.ConflictPolicy(policy))
+}
+
+func (a *App) PauseTransfer(transferID string) error {
+	return a.engine.PauseTransfer(transferID)
+}
+
+func (a *App) ResumeTransfer(transferID string) error {
+	return a.engine.ResumeTransfer(transferID)
+}
+
+func (a *App) CancelTransfer(transferID string) error {
+	return a.engine.CancelTransfer(a.ctx, transferID)
+}
+
+func (a *App) ListTransfers(query string, limit int) ([]bridge.TransferRecord, error) {
+	return a.engine.ListTransfers(query, limit)
+}
+
+func (a *App) PushClipboard(deviceID, content string) (bridge.ClipboardEntry, error) {
+	return a.engine.PushClipboard(a.ctx, deviceID, content, "")
+}
+
+func (a *App) SetClipboardPaused(paused bool) {
+	a.engine.SetClipboardPaused(paused)
+}
+
+func (a *App) IsClipboardPaused() bool {
+	return a.engine.IsClipboardPaused()
+}
+
+func (a *App) ListClipboardHistory(limit int) ([]bridge.ClipboardEntry, error) {
+	return a.engine.ListClipboardHistory(limit)
+}
+
+func (a *App) OpenTransferLocation(targetPath string) error {
+	if targetPath == "" {
+		return nil
+	}
+	dir := filepath.Dir(targetPath)
+	switch goruntime.GOOS {
+	case "darwin":
+		return exec.Command("open", "-R", targetPath).Start()
+	case "windows":
+		return exec.Command("explorer", "/select,", targetPath).Start()
+	default:
+		return exec.Command("xdg-open", dir).Start()
+	}
+}
