@@ -1,0 +1,259 @@
+package dev.bridge.app.data
+
+import android.content.Context
+import android.os.Build
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * Thread-safe persistent repository for trusted devices, transfers, clipboard history,
+ * and sensitive-content guards on Android.
+ */
+class BridgeRepository(private val context: Context) {
+    private val lock = Any()
+    private val devicesFile = File(context.filesDir, "trusted_devices.json")
+    private val settingsFile = File(context.filesDir, "settings.json")
+    private val clipboardFile = File(context.filesDir, "clipboard.json")
+
+    private val _trustedDevices = MutableStateFlow<List<TrustedDevice>>(emptyList())
+    val trustedDevices: StateFlow<List<TrustedDevice>> = _trustedDevices.asStateFlow()
+
+    private val _transfers = MutableStateFlow<List<TransferRecord>>(emptyList())
+    val transfers: StateFlow<List<TransferRecord>> = _transfers.asStateFlow()
+
+    private val _clipboard = MutableStateFlow<List<ClipboardItem>>(emptyList())
+    val clipboard: StateFlow<List<ClipboardItem>> = _clipboard.asStateFlow()
+
+    private val _pendingPairs = MutableStateFlow<List<PendingPairSession>>(emptyList())
+    val pendingPairs: StateFlow<List<PendingPairSession>> = _pendingPairs.asStateFlow()
+
+    private val _settings = MutableStateFlow(loadSettings())
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    private val _clipboardPaused = MutableStateFlow(false)
+    val clipboardPaused: StateFlow<Boolean> = _clipboardPaused.asStateFlow()
+
+    val stagingDir: File = File(context.filesDir, "bridge_staging").apply { mkdirs() }
+
+    init {
+        synchronized(lock) {
+            _trustedDevices.value = loadDevices()
+            _clipboard.value = loadClipboard()
+        }
+    }
+
+    fun getSettings(): AppSettings = _settings.value
+
+    fun updateSettings(next: AppSettings) {
+        synchronized(lock) {
+            _settings.value = next
+            val obj = JSONObject().apply {
+                put("deviceName", next.deviceName)
+                put("listenPort", next.listenPort)
+                put("conflictPolicy", next.conflictPolicy)
+                put("autoAcceptTrusted", next.autoAcceptTrusted)
+                put("clipboardSync", next.clipboardSync)
+            }
+            settingsFile.writeText(obj.toString())
+        }
+    }
+
+    fun setClipboardPaused(paused: Boolean) {
+        _clipboardPaused.value = paused
+    }
+
+    fun upsertTrustedDevice(dev: TrustedDevice) {
+        synchronized(lock) {
+            val next = _trustedDevices.value.filterNot { it.deviceId == dev.deviceId } + dev
+            _trustedDevices.value = next.sortedByDescending { it.lastSeenAt }
+            saveDevices(_trustedDevices.value)
+        }
+    }
+
+    fun getTrustedDevice(deviceId: String): TrustedDevice? =
+        _trustedDevices.value.firstOrNull { it.deviceId == deviceId }
+
+    fun revokeDevice(deviceId: String) {
+        synchronized(lock) {
+            val next = _trustedDevices.value.map {
+                if (it.deviceId == deviceId) it.copy(revoked = true, autoAccept = false, allowClipboard = false) else it
+            }
+            _trustedDevices.value = next
+            saveDevices(next)
+        }
+    }
+
+    fun removeDevice(deviceId: String) {
+        synchronized(lock) {
+            val next = _trustedDevices.value.filterNot { it.deviceId == deviceId }
+            _trustedDevices.value = next
+            saveDevices(next)
+        }
+    }
+
+    fun addPendingPair(session: PendingPairSession) {
+        synchronized(lock) {
+            _pendingPairs.value = _pendingPairs.value.filterNot { it.sessionId == session.sessionId } + session
+        }
+    }
+
+    fun confirmPendingPair(sessionId: String): TrustedDevice? {
+        synchronized(lock) {
+            val sess = _pendingPairs.value.firstOrNull { it.sessionId == sessionId } ?: return null
+            _pendingPairs.value = _pendingPairs.value.filterNot { it.sessionId == sessionId }
+            upsertTrustedDevice(sess.peer)
+            return sess.peer
+        }
+    }
+
+    fun rejectPendingPair(sessionId: String) {
+        synchronized(lock) {
+            _pendingPairs.value = _pendingPairs.value.filterNot { it.sessionId == sessionId }
+        }
+    }
+
+    fun upsertTransfer(tr: TransferRecord) {
+        synchronized(lock) {
+            val existingIdx = _transfers.value.indexOfFirst { it.id == tr.id }
+            _transfers.value = if (existingIdx >= 0) {
+                _transfers.value.toMutableList().apply { this[existingIdx] = tr }
+            } else {
+                listOf(tr) + _transfers.value
+            }
+        }
+    }
+
+    fun getTransfer(id: String): TransferRecord? = _transfers.value.firstOrNull { it.id == id }
+
+    fun addClipboardItem(item: ClipboardItem) {
+        synchronized(lock) {
+            val next = (listOf(item) + _clipboard.value).take(100)
+            _clipboard.value = next
+            saveClipboard(next)
+        }
+    }
+
+    fun checkClipboardSensitivity(text: String): String? {
+        if (Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----").containsMatchIn(text)) {
+            return "Private key material blocked"
+        }
+        if (Regex("(?i)\\b(sk-[a-zA-Z0-9_-]{16,}|ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})\\b").containsMatchIn(text)) {
+            return "API token or secret key blocked"
+        }
+        if (Regex("\\beyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b").containsMatchIn(text)) {
+            return "JWT bearer token blocked"
+        }
+        if (Regex("(?i)(otp|verification code|one-time|2fa|passcode)[^\\n]{0,30}\\b\\d{4,8}\\b").containsMatchIn(text)) {
+            return "One-time verification code blocked"
+        }
+        return null
+    }
+
+    fun classifyClipboardType(text: String): String {
+        val trimmed = text.trim()
+        if (!trimmed.contains(" ") && (trimmed.startsWith("https://") || trimmed.startsWith("http://"))) return "url"
+        if (trimmed.contains("\n") && (trimmed.contains("{") || trimmed.contains("fun ") || trimmed.contains("func "))) return "code"
+        return "text"
+    }
+
+    private fun loadSettings(): AppSettings {
+        val defaultName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Android Device" }
+        if (!settingsFile.exists()) return AppSettings(deviceName = defaultName)
+        return runCatching {
+            val o = JSONObject(settingsFile.readText())
+            AppSettings(
+                deviceName = o.optString("deviceName", defaultName).ifBlank { defaultName },
+                listenPort = o.optInt("listenPort", 53317),
+                conflictPolicy = o.optString("conflictPolicy", "rename"),
+                autoAcceptTrusted = o.optBoolean("autoAcceptTrusted", false),
+                clipboardSync = o.optBoolean("clipboardSync", false),
+            )
+        }.getOrElse { AppSettings(deviceName = defaultName) }
+    }
+
+    private fun loadDevices(): List<TrustedDevice> {
+        if (!devicesFile.exists()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(devicesFile.readText())
+            (0 until arr.length()).map { idx ->
+                val o = arr.getJSONObject(idx)
+                TrustedDevice(
+                    deviceId = o.getString("deviceId"),
+                    name = o.getString("name"),
+                    os = o.optString("os", "unknown"),
+                    publicKeyB64 = o.getString("publicKeyB64"),
+                    certSha256 = o.getString("certSha256"),
+                    lastIp = o.optString("lastIp", ""),
+                    port = o.optInt("port", 53317),
+                    favorite = o.optBoolean("favorite", false),
+                    autoAccept = o.optBoolean("autoAccept", false),
+                    allowClipboard = o.optBoolean("allowClipboard", false),
+                    revoked = o.optBoolean("revoked", false),
+                    pairedAt = o.optLong("pairedAt", 0L),
+                    lastSeenAt = o.optLong("lastSeenAt", 0L),
+                )
+            }
+        }.getOrElse { emptyList() }
+    }
+
+    private fun saveDevices(list: List<TrustedDevice>) {
+        val arr = JSONArray()
+        list.forEach { d ->
+            arr.put(JSONObject().apply {
+                put("deviceId", d.deviceId)
+                put("name", d.name)
+                put("os", d.os)
+                put("publicKeyB64", d.publicKeyB64)
+                put("certSha256", d.certSha256)
+                put("lastIp", d.lastIp)
+                put("port", d.port)
+                put("favorite", d.favorite)
+                put("autoAccept", d.autoAccept)
+                put("allowClipboard", d.allowClipboard)
+                put("revoked", d.revoked)
+                put("pairedAt", d.pairedAt)
+                put("lastSeenAt", d.lastSeenAt)
+            })
+        }
+        devicesFile.writeText(arr.toString())
+    }
+
+    private fun loadClipboard(): List<ClipboardItem> {
+        if (!clipboardFile.exists()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(clipboardFile.readText())
+            (0 until arr.length()).map { idx ->
+                val o = arr.getJSONObject(idx)
+                ClipboardItem(
+                    id = o.getString("id"),
+                    peerDeviceId = o.getString("peerDeviceId"),
+                    peerName = o.getString("peerName"),
+                    direction = o.getString("direction"),
+                    contentType = o.getString("contentType"),
+                    content = o.getString("content"),
+                    createdAt = o.optLong("createdAt", 0L),
+                )
+            }
+        }.getOrElse { emptyList() }
+    }
+
+    private fun saveClipboard(list: List<ClipboardItem>) {
+        val arr = JSONArray()
+        list.forEach { c ->
+            arr.put(JSONObject().apply {
+                put("id", c.id)
+                put("peerDeviceId", c.peerDeviceId)
+                put("peerName", c.peerName)
+                put("direction", c.direction)
+                put("contentType", c.contentType)
+                put("content", c.content)
+                put("createdAt", c.createdAt)
+            })
+        }
+        clipboardFile.writeText(arr.toString())
+    }
+}
