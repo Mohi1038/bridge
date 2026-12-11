@@ -1,0 +1,1176 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  Check,
+  Clipboard as ClipboardIcon,
+  Copy,
+  FileUp,
+  FolderOpen,
+  FolderUp,
+  Home,
+  Laptop,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  Send,
+  Settings as SettingsIcon,
+  ShieldCheck,
+  Smartphone,
+  Star,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { BridgeLogo } from './components/BridgeLogo';
+import { IncomingTransferDialog } from './components/IncomingTransferDialog';
+import { PairingDialog } from './components/PairingDialog';
+import { SendTextDialog } from './components/SendTextDialog';
+import { SettingsDialog } from './components/SettingsDialog';
+import { bridgeApi, isWailsRuntime } from './lib/bridgeApi';
+import { formatBytes, formatEta, formatRelativeTime, formatSpeed, osDisplay } from './lib/format';
+import type {
+  ClipboardEntry,
+  ConflictPolicy,
+  DiscoveredPeer,
+  LocalIdentityInfo,
+  PendingSession,
+  Settings,
+  TransferRecord,
+  TrustedDevice,
+} from './types';
+
+type NavSection = 'home' | 'transfers' | 'clipboard' | 'devices';
+
+const DEFAULT_SETTINGS: Settings = {
+  deviceName: 'MacBook',
+  downloadDir: '~/Downloads/Bridge',
+  port: 53317,
+  conflictPolicy: 'rename',
+  autoAcceptTrusted: false,
+  clipboardSync: false,
+  quietMode: false,
+  launchAtStartup: false,
+  excludedClipboardApps: ['1Password', 'Bitwarden', 'Keychain Access', 'KeePassXC'],
+};
+
+function DeviceIcon({ os }: { os: string }) {
+  const lower = os.toLowerCase();
+  if (lower.includes('android') || lower.includes('ios')) {
+    return <Smartphone className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />;
+  }
+  return <Laptop className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />;
+}
+
+export function App() {
+  const [section, setSection] = useState<NavSection>('home');
+  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+
+  const [identity, setIdentity] = useState<LocalIdentityInfo | null>(null);
+  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const [trustedDevices, setTrustedDevices] = useState<TrustedDevice[]>([]);
+  const [discoveredPeers, setDiscoveredPeers] = useState<DiscoveredPeer[]>([]);
+  const [pendingPairings, setPendingPairings] = useState<PendingSession[]>([]);
+  const [transfers, setTransfers] = useState<TransferRecord[]>([]);
+  const [clipboardHistory, setClipboardHistory] = useState<ClipboardEntry[]>([]);
+  const [clipboardPaused, setClipboardPaused] = useState(false);
+
+  const [selectedDeviceId, setSelectedDeviceId] = useState('');
+  const [transferQuery, setTransferQuery] = useState('');
+  const [transferFilter, setTransferFilter] = useState<'all' | 'active' | 'completed'>('all');
+  const [clipboardDraft, setClipboardDraft] = useState('');
+  const [editingAliasId, setEditingAliasId] = useState<string | null>(null);
+  const [editingAliasValue, setEditingAliasValue] = useState('');
+
+  const [pairDialogOpen, setPairDialogOpen] = useState(false);
+  const [pairInitialAddr, setPairInitialAddr] = useState('');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [sendTextOpen, setSendTextOpen] = useState(false);
+  const [approvalTransfer, setApprovalTransfer] = useState<TransferRecord | null>(null);
+
+  const [dragActive, setDragActive] = useState(false);
+  const [announcement, setAnnouncement] = useState('');
+  const [bannerError, setBannerError] = useState('');
+  const [copiedClipId, setCopiedClipId] = useState('');
+
+  const wailsReady = isWailsRuntime();
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+  }, [theme]);
+
+  const refreshAll = useCallback(async () => {
+    if (!isWailsRuntime()) return;
+    try {
+      const [id, cfg, trusted, peers, pending, trs, clipHist, paused] = await Promise.all([
+        bridgeApi.getIdentity(),
+        bridgeApi.getSettings(),
+        bridgeApi.listTrustedDevices(false),
+        bridgeApi.listDiscoveredPeers(),
+        bridgeApi.listPendingPairings(),
+        bridgeApi.listTransfers('', 100),
+        bridgeApi.listClipboardHistory(50),
+        bridgeApi.isClipboardPaused(),
+      ]);
+      setIdentity(id);
+      setSettings(cfg);
+      setTrustedDevices(trusted ?? []);
+      setDiscoveredPeers(peers ?? []);
+      setPendingPairings(pending ?? []);
+      setTransfers(trs ?? []);
+      setClipboardHistory(clipHist ?? []);
+      setClipboardPaused(paused);
+
+      if (!selectedDeviceId && trusted && trusted.length > 0) {
+        setSelectedDeviceId(trusted[0].deviceId);
+      }
+      const pendingApproval = (trs ?? []).find((t) => t.status === 'pending_approval' && t.direction === 'receive');
+      if (pendingApproval) {
+        setApprovalTransfer(pendingApproval);
+      }
+    } catch (e) {
+      setBannerError(e instanceof Error ? e.message : 'Unable to sync Bridge engine state');
+    }
+  }, [selectedDeviceId]);
+
+  useEffect(() => {
+    void refreshAll();
+    const timer = setInterval(() => {
+      void refreshAll();
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [refreshAll]);
+
+  // Subscribe to Wails live events & OS drag-and-drop.
+  useEffect(() => {
+    const rt = window.runtime;
+    if (!rt) return;
+
+    const unsubs = [
+      rt.EventsOn('discovery:updated', (data) => {
+        if (Array.isArray(data)) setDiscoveredPeers(data as DiscoveredPeer[]);
+      }),
+      rt.EventsOn('device:paired', () => {
+        void refreshAll();
+        setAnnouncement('New device paired and verified.');
+      }),
+      rt.EventsOn('pair:pending', (data) => {
+        if (data) {
+          setPendingPairings((prev) => [...prev.filter((p) => p.sessionId !== (data as PendingSession).sessionId), data as PendingSession]);
+          setSection('devices');
+          setAnnouncement('Incoming pairing request awaiting SAS verification.');
+        }
+      }),
+      rt.EventsOn('transfer:updated', (data) => {
+        const updated = data as TransferRecord;
+        if (!updated?.id) return;
+        setTransfers((prev) => {
+          const idx = prev.findIndex((t) => t.id === updated.id);
+          if (idx === -1) return [updated, ...prev];
+          const copy = [...prev];
+          copy[idx] = updated;
+          return copy;
+        });
+      }),
+      rt.EventsOn('transfer:incoming_approval', (data) => {
+        const tr = data as TransferRecord;
+        if (tr?.id) {
+          setApprovalTransfer(tr);
+          setAnnouncement(`Incoming transfer from ${tr.peerName}`);
+        }
+      }),
+      rt.EventsOn('clipboard:received', (data) => {
+        const entry = data as ClipboardEntry;
+        if (entry?.id) {
+          setClipboardHistory((prev) => [entry, ...prev.filter((c) => c.id !== entry.id)]);
+          setAnnouncement(`Clipboard item received from ${entry.peerName}`);
+        }
+      }),
+    ];
+
+    if (rt.OnFileDrop) {
+      rt.OnFileDrop((_x, _y, paths) => {
+        setDragActive(false);
+        if (!paths?.length) return;
+        const target = selectedDeviceId || trustedDevices[0]?.deviceId;
+        if (!target) {
+          setBannerError('Pair or select a device before dropping files.');
+          return;
+        }
+        void bridgeApi.sendPaths(target, paths).then(() => {
+          setSection('transfers');
+          setAnnouncement(`Started sending ${paths.length} item(s).`);
+        }).catch((err: unknown) => {
+          setBannerError(err instanceof Error ? err.message : 'File send failed');
+        });
+      }, false);
+    }
+
+    return () => {
+      for (const off of unsubs) off?.();
+    };
+  }, [refreshAll, selectedDeviceId, trustedDevices]);
+
+  // Global keyboard shortcuts.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      if (e.key === '1') { e.preventDefault(); setSection('home'); }
+      else if (e.key === '2') { e.preventDefault(); setSection('transfers'); }
+      else if (e.key === '3') { e.preventDefault(); setSection('clipboard'); }
+      else if (e.key === '4') { e.preventDefault(); setSection('devices'); }
+      else if (e.key === ',') { e.preventDefault(); setSettingsOpen(true); }
+      else if (e.key.toLowerCase() === 'k') { e.preventDefault(); setSendTextOpen(true); }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const peerMap = useMemo(() => {
+    const m = new Map<string, DiscoveredPeer>();
+    for (const p of discoveredPeers) m.set(p.deviceId, p);
+    return m;
+  }, [discoveredPeers]);
+
+  const onlineTrustedCount = useMemo(() => {
+    return trustedDevices.filter((d) => peerMap.get(d.deviceId)?.online).length;
+  }, [trustedDevices, peerMap]);
+
+  const unpairedPeers = useMemo(() => {
+    const trustedIds = new Set(trustedDevices.map((d) => d.deviceId));
+    const trustedEndpoints = new Set(
+      trustedDevices.filter((d) => d.lastIp && d.port).map((d) => `${d.lastIp}:${d.port}`)
+    );
+    return discoveredPeers.filter((p) => {
+      if (trustedIds.has(p.deviceId)) return false;
+      if (p.addresses?.some((ip) => trustedEndpoints.has(`${ip}:${p.port}`))) return false;
+      return true;
+    });
+  }, [discoveredPeers, trustedDevices]);
+
+  const activeTransfers = useMemo(
+    () => transfers.filter((t) => ['in_progress', 'queued', 'paused', 'pending_approval'].includes(t.status)),
+    [transfers]
+  );
+
+  const filteredTransfers = useMemo(() => {
+    const q = transferQuery.trim().toLowerCase();
+    return transfers.filter((t) => {
+      if (transferFilter === 'active' && !['in_progress', 'queued', 'paused', 'pending_approval'].includes(t.status)) {
+        return false;
+      }
+      if (transferFilter === 'completed' && t.status !== 'completed') {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        t.peerName.toLowerCase().includes(q) ||
+        t.id.toLowerCase().includes(q) ||
+        (t.items ?? []).some((i) => i.relPath.toLowerCase().includes(q))
+      );
+    });
+  }, [transfers, transferFilter, transferQuery]);
+
+  const activeTargetId = selectedDeviceId || trustedDevices[0]?.deviceId || '';
+
+  const handleSelectFiles = async () => {
+    if (!activeTargetId) {
+      setPairDialogOpen(true);
+      return;
+    }
+    setBannerError('');
+    try {
+      const tr = await bridgeApi.selectFilesAndSend(activeTargetId);
+      if (tr) {
+        setSection('transfers');
+        setAnnouncement(`Sending ${tr.totalFiles} file(s) to ${tr.peerName}.`);
+      }
+    } catch (e) {
+      setBannerError(e instanceof Error ? e.message : 'Unable to send files');
+    }
+  };
+
+  const handleSelectFolder = async () => {
+    if (!activeTargetId) {
+      setPairDialogOpen(true);
+      return;
+    }
+    setBannerError('');
+    try {
+      const tr = await bridgeApi.selectFolderAndSend(activeTargetId);
+      if (tr) {
+        setSection('transfers');
+        setAnnouncement(`Sending folder (${tr.totalFiles} files) to ${tr.peerName}.`);
+      }
+    } catch (e) {
+      setBannerError(e instanceof Error ? e.message : 'Unable to send folder');
+    }
+  };
+
+  const handleSendText = async (deviceId: string, text: string) => {
+    const tr = await bridgeApi.sendText(deviceId, text);
+    if (tr) {
+      setTransfers((prev) => [tr, ...prev.filter((x) => x.id !== tr.id)]);
+      setAnnouncement(`Sent text to ${tr.peerName}.`);
+    }
+  };
+
+  const handleRespondApproval = async (transferId: string, accept: boolean, policy: ConflictPolicy) => {
+    await bridgeApi.respondIncomingTransfer(transferId, accept, policy);
+    setApprovalTransfer(null);
+    void refreshAll();
+  };
+
+  const handlePushClipboard = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeTargetId || !clipboardDraft.trim()) return;
+    setBannerError('');
+    try {
+      const entry = await bridgeApi.pushClipboard(activeTargetId, clipboardDraft);
+      setClipboardHistory((prev) => [entry, ...prev]);
+      setClipboardDraft('');
+      setAnnouncement('Clipboard item pushed securely.');
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : 'Clipboard push blocked');
+    }
+  };
+
+  const handleToggleClipboardPaused = async () => {
+    const next = !clipboardPaused;
+    await bridgeApi.setClipboardPaused(next);
+    setClipboardPaused(next);
+    setAnnouncement(next ? 'Clipboard sync paused.' : 'Clipboard sync resumed.');
+  };
+
+  const handleCopyClipboardEntry = async (entry: ClipboardEntry) => {
+    await navigator.clipboard.writeText(entry.content);
+    setCopiedClipId(entry.id);
+    setTimeout(() => setCopiedClipId(''), 1500);
+  };
+
+  const handleSaveAlias = async (dev: TrustedDevice) => {
+    if (!editingAliasValue.trim()) return;
+    await bridgeApi.updateTrustedDevice({ ...dev, name: editingAliasValue.trim() });
+    setEditingAliasId(null);
+    void refreshAll();
+  };
+
+  const navItems: { id: NavSection; label: string; icon: typeof Home; badge?: number }[] = [
+    { id: 'home', label: 'Home', icon: Home },
+    { id: 'transfers', label: 'Transfers', icon: FileUp, badge: activeTransfers.length },
+    { id: 'clipboard', label: 'Clipboard', icon: ClipboardIcon },
+    { id: 'devices', label: 'Devices', icon: Laptop, badge: pendingPairings.length },
+  ];
+
+  const isMac = (identity?.os ?? '').toLowerCase() === 'darwin' || navigator.platform.toLowerCase().includes('mac');
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      {/* Live screen-reader status announcer */}
+      <div className="visually-hidden" aria-live="polite" aria-atomic="true">
+        {announcement}
+      </div>
+
+      {/* Minimal Left Navigation Rail */}
+      <aside className="flex w-56 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+        <div className={`wails-drag px-5 pb-4 ${isMac ? 'pt-9' : 'pt-5'}`}>
+          <div className="wails-nodrag flex items-center gap-2.5">
+            <BridgeLogo size={24} />
+            <div className="text-base font-semibold leading-none tracking-tight text-[var(--text-primary)]">bridge</div>
+          </div>
+        </div>
+
+        <nav aria-label="Primary" className="flex-1 space-y-1 px-3 py-2">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = section === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setSection(item.id)}
+                aria-current={active ? 'page' : undefined}
+                className={`flex w-full items-center justify-between rounded-md px-3 py-2 text-xs font-medium transition-colors ${
+                  active
+                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon className="h-4 w-4" aria-hidden="true" />
+                  <span>{item.label}</span>
+                </span>
+                {item.badge !== undefined && item.badge > 0 && (
+                  <span className="tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)]">
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="space-y-2 border-t border-[var(--border-subtle)] p-3">
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+          >
+            <SettingsIcon className="h-4 w-4" aria-hidden="true" />
+            <span>Settings</span>
+          </button>
+          <div className="px-3 text-[11px] text-[var(--text-secondary)]">
+            <div className="flex items-center gap-1.5">
+              <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-success)]" aria-hidden="true" />
+              <span>TLS 1.3 · Local-first</span>
+            </div>
+            {identity && (
+              <div className="mono tabular-nums mt-1 truncate text-[10px] opacity-80">
+                {identity.shortFingerprint}
+              </div>
+            )}
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content Canvas */}
+      <main className="flex flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
+        <header className="wails-drag flex h-12 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-6">
+          <div className="wails-nodrag flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+            <span className="font-medium text-[var(--text-primary)]">{settings.deviceName}</span>
+            <span>·</span>
+            <span className="tabular-nums">Port {identity?.port ?? settings.port}</span>
+            {!wailsReady && (
+              <span className="rounded border border-[var(--accent-warning)]/50 px-1.5 py-0.5 text-[10px] text-[var(--accent-warning)]">
+                Preview Shell
+              </span>
+            )}
+          </div>
+          <div className="wails-nodrag flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSendTextOpen(true)}
+              className="flex items-center gap-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+            >
+              <Send className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Send Text</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPairInitialAddr('');
+                setPairDialogOpen(true);
+              }}
+              className="flex items-center gap-1.5 rounded bg-[var(--text-primary)] px-2.5 py-1 text-xs font-semibold text-[var(--bg-canvas)] hover:opacity-90"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Pair Device</span>
+            </button>
+          </div>
+        </header>
+
+        {bannerError && (
+          <div
+            role="alert"
+            className="mx-6 mt-4 flex items-center justify-between rounded border border-[var(--accent-danger)]/50 bg-[var(--bg-surface)] px-4 py-2.5 text-xs text-[var(--accent-danger)]"
+          >
+            <span>{bannerError}</span>
+            <button type="button" onClick={() => setBannerError('')} aria-label="Dismiss error">
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        <div className="flex-1 overflow-y-auto px-6 py-6">
+          {/* HOME VIEW */}
+          {section === 'home' && (
+            <div className="mx-auto max-w-4xl space-y-6">
+              <div>
+                <h1 className="text-xl font-semibold tracking-tight text-[var(--text-primary)]">
+                  Everything, connected.
+                </h1>
+                <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                  Send files. Share text. Connect your devices. Privately.
+                </p>
+              </div>
+
+              {/* Your Devices Strip */}
+              <section aria-label="Your devices" className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2.5">
+                    <h2 className="text-xs font-medium uppercase tracking-wider text-[var(--text-secondary)]">
+                      Your devices
+                    </h2>
+                    <span className="tabular-nums flex items-center gap-1.5 text-xs text-[var(--text-primary)]">
+                      <span
+                        className={`inline-block h-2 w-2 rounded-full ${
+                          onlineTrustedCount > 0 ? 'bg-[var(--accent-success)]' : 'bg-[var(--text-secondary)]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span>{onlineTrustedCount} connected</span>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void refreshAll()}
+                    className="flex items-center gap-1 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  >
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+
+                {trustedDevices.length === 0 && unpairedPeers.length === 0 ? (
+                  <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 text-xs text-[var(--text-secondary)]">
+                    No paired devices yet. Click <strong className="text-[var(--text-primary)]">Pair Device</strong> to display a single-use QR code or enter a LAN IP address.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {trustedDevices.map((dev) => {
+                      const live = peerMap.get(dev.deviceId);
+                      const isOnline = Boolean(live?.online);
+                      const selected = activeTargetId === dev.deviceId;
+                      return (
+                        <button
+                          key={dev.deviceId}
+                          type="button"
+                          onClick={() => setSelectedDeviceId(dev.deviceId)}
+                          className={`flex flex-col justify-between rounded-md border p-4 text-left transition-colors ${
+                            selected
+                              ? 'border-[var(--text-primary)] bg-[var(--bg-elevated)]'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <DeviceIcon os={dev.os} />
+                              <span className="text-sm font-medium text-[var(--text-primary)]">{dev.name}</span>
+                            </div>
+                            {dev.favorite && (
+                              <Star className="h-3.5 w-3.5 fill-current text-[var(--accent-warning)]" aria-label="Favorite" />
+                            )}
+                          </div>
+                          <div className="mt-3 flex items-center justify-between text-xs text-[var(--text-secondary)]">
+                            <span className="flex items-center gap-1.5">
+                              <span
+                                className={`inline-block h-1.5 w-1.5 rounded-full ${
+                                  isOnline ? 'bg-[var(--accent-success)]' : 'bg-[var(--text-secondary)]'
+                                }`}
+                                aria-hidden="true"
+                              />
+                              <span>{isOnline ? 'Online' : 'Offline'} · {osDisplay(dev.os)}</span>
+                            </span>
+                            <span className="text-[11px]">{selected ? 'Selected' : 'Select'}</span>
+                          </div>
+                        </button>
+                      );
+                    })}
+
+                    {unpairedPeers.map((peer) => (
+                      <div
+                        key={peer.deviceId}
+                        className="flex flex-col justify-between rounded-md border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
+                      >
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <DeviceIcon os={peer.os} />
+                            <span className="text-sm font-medium text-[var(--text-primary)]">{peer.name}</span>
+                          </div>
+                          <span className="text-[11px] text-[var(--accent-warning)]">Nearby</span>
+                        </div>
+                        <div className="mt-3 flex items-center justify-between text-xs">
+                          <span className="text-[var(--text-secondary)]">{osDisplay(peer.os)}</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const addr = peer.addresses[0] ? `${peer.addresses[0]}:${peer.port}` : '';
+                              setPairInitialAddr(addr);
+                              setPairDialogOpen(true);
+                            }}
+                            className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                          >
+                            Pair
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* Dropzone */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragActive(true);
+                }}
+                onDragLeave={() => setDragActive(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragActive(false);
+                  const droppedText = e.dataTransfer.getData('text/plain');
+                  if (droppedText && activeTargetId) {
+                    void handleSendText(activeTargetId, droppedText);
+                  }
+                }}
+                className={`flex flex-col items-center justify-center rounded-md border px-6 py-12 text-center transition-colors ${
+                  dragActive
+                    ? 'border-[var(--text-primary)] bg-[var(--bg-elevated)]'
+                    : 'border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)]'
+                }`}
+              >
+                <p className="text-sm font-medium text-[var(--text-primary)]">Drop anything here</p>
+                <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                  Files, folders, images, documents or text
+                </p>
+
+                <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleSelectFiles}
+                    className="flex items-center gap-1.5 rounded bg-[var(--text-primary)] px-3.5 py-2 text-xs font-semibold text-[var(--bg-canvas)] hover:opacity-90"
+                  >
+                    <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Select Files</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSelectFolder}
+                    className="flex items-center gap-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                  >
+                    <FolderUp className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Select Folder</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSendTextOpen(true)}
+                    className="flex items-center gap-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                  >
+                    <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Send Text</span>
+                  </button>
+                </div>
+
+                <p className="mt-6 text-[11px] text-[var(--text-secondary)]">
+                  Private by design · No cloud required · Resumable SHA-256 chunks
+                </p>
+              </div>
+
+              {/* Active Transfers Preview */}
+              {activeTransfers.length > 0 && (
+                <section aria-label="Active transfers" className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-xs font-medium uppercase tracking-wider text-[var(--text-secondary)]">
+                      Active transfers
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setSection('transfers')}
+                      className="text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    >
+                      View all
+                    </button>
+                  </div>
+                  <div className="space-y-2">
+                    {activeTransfers.slice(0, 3).map((tr) => {
+                      const pct = tr.totalBytes > 0 ? Math.min(100, Math.round((tr.transferredBytes / tr.totalBytes) * 100)) : 0;
+                      return (
+                        <div key={tr.id} className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-medium text-[var(--text-primary)]">
+                              {tr.direction === 'send' ? 'Sending to' : 'Receiving from'} {tr.peerName} ({tr.totalFiles} item{tr.totalFiles === 1 ? '' : 's'})
+                            </span>
+                            <span className="tabular-nums text-[var(--text-secondary)]">
+                              {pct}% · {formatSpeed(tr.speedBytesPerSec)}
+                            </span>
+                          </div>
+                          <progress className="bridge-progress mt-2.5" value={tr.transferredBytes} max={Math.max(1, tr.totalBytes)} aria-label={`Transfer progress with ${tr.peerName}`} />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+            </div>
+          )}
+
+          {/* TRANSFERS VIEW */}
+          {section === 'transfers' && (
+            <div className="mx-auto max-w-4xl space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h1 className="text-xl font-semibold tracking-tight">Transfers</h1>
+                  <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                    Resumable chunked queue &amp; SHA-256 verified transfer history
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {(['all', 'active', 'completed'] as const).map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={() => setTransferFilter(f)}
+                      className={`rounded border px-2.5 py-1 text-xs font-medium capitalize ${
+                        transferFilter === f
+                          ? 'border-[var(--text-primary)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {f}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="relative">
+                <label htmlFor="transfer-search" className="visually-hidden">
+                  Search transfer history
+                </label>
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
+                <input
+                  id="transfer-search"
+                  type="search"
+                  value={transferQuery}
+                  onChange={(e) => setTransferQuery(e.target.value)}
+                  placeholder="Filter by filename, device name, or transfer ID…"
+                  className="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-2 pl-9 pr-3 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]"
+                />
+              </div>
+
+              {filteredTransfers.length === 0 ? (
+                <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 text-center text-xs text-[var(--text-secondary)]">
+                  No matching transfers recorded.
+                </div>
+              ) : (
+                <ul className="space-y-2.5">
+                  {filteredTransfers.map((tr) => {
+                    const pct = tr.totalBytes > 0 ? Math.min(100, Math.round((tr.transferredBytes / tr.totalBytes) * 100)) : 100;
+                    const firstItem = tr.items?.[0];
+                    const title =
+                      tr.totalFiles === 1 && firstItem
+                        ? firstItem.relPath
+                        : `${tr.totalFiles} files (${tr.kind})`;
+                    const remaining = Math.max(0, tr.totalBytes - tr.transferredBytes);
+
+                    return (
+                      <li key={tr.id} className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="flex min-w-0 items-start gap-2.5">
+                            {tr.direction === 'send' ? (
+                              <ArrowUpRight className="mt-0.5 h-4 w-4 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
+                            ) : (
+                              <ArrowDownLeft className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent-success)]" aria-hidden="true" />
+                            )}
+                            <div className="min-w-0">
+                              <div className="truncate text-sm font-medium text-[var(--text-primary)]">{title}</div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
+                                <span>{tr.direction === 'send' ? 'To' : 'From'} {tr.peerName}</span>
+                                <span>·</span>
+                                <span className="tabular-nums">{formatBytes(tr.totalBytes)}</span>
+                                <span>·</span>
+                                <span>{formatRelativeTime(tr.createdAt)}</span>
+                                {tr.status === 'completed' && (
+                                  <>
+                                    <span>·</span>
+                                    <span className="inline-flex items-center gap-1 text-[var(--accent-success)]">
+                                      <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                                      <span>SHA-256 Verified</span>
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            {tr.status === 'pending_approval' && tr.direction === 'receive' && (
+                              <button
+                                type="button"
+                                onClick={() => setApprovalTransfer(tr)}
+                                className="rounded bg-[var(--text-primary)] px-2.5 py-1 text-xs font-semibold text-[var(--bg-canvas)]"
+                              >
+                                Review
+                              </button>
+                            )}
+                            {tr.status === 'in_progress' && tr.direction === 'send' && (
+                              <button
+                                type="button"
+                                onClick={() => void bridgeApi.pauseTransfer(tr.id)}
+                                className="flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs text-[var(--text-primary)]"
+                              >
+                                <Pause className="h-3 w-3" aria-hidden="true" />
+                                <span>Pause</span>
+                              </button>
+                            )}
+                            {(tr.status === 'paused' || tr.status === 'failed') && tr.direction === 'send' && (
+                              <button
+                                type="button"
+                                onClick={() => void bridgeApi.resumeTransfer(tr.id)}
+                                className="flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs text-[var(--text-primary)]"
+                              >
+                                <Play className="h-3 w-3" aria-hidden="true" />
+                                <span>Resume</span>
+                              </button>
+                            )}
+                            {['in_progress', 'paused', 'queued'].includes(tr.status) && tr.direction === 'send' && (
+                              <button
+                                type="button"
+                                onClick={() => void bridgeApi.cancelTransfer(tr.id)}
+                                className="rounded border border-[var(--border-subtle)] px-2.5 py-1 text-xs text-[var(--accent-danger)]"
+                              >
+                                Cancel
+                              </button>
+                            )}
+                            {tr.status === 'completed' && firstItem?.finalPath && (
+                              <button
+                                type="button"
+                                onClick={() => void bridgeApi.openTransferLocation(firstItem.finalPath ?? '')}
+                                className="flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs text-[var(--text-primary)]"
+                              >
+                                <FolderOpen className="h-3 w-3" aria-hidden="true" />
+                                <span>Reveal</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {tr.status !== 'completed' && (
+                          <div className="mt-3 space-y-1.5">
+                            <progress className="bridge-progress" value={tr.transferredBytes} max={Math.max(1, tr.totalBytes)} aria-label={`Progress for ${title}`} />
+                            <div className="flex justify-between text-[11px] text-[var(--text-secondary)] tabular-nums">
+                              <span className="capitalize">{tr.status.replace('_', ' ')}</span>
+                              <span>
+                                {pct}% · {formatBytes(tr.transferredBytes)} / {formatBytes(tr.totalBytes)} · {formatSpeed(tr.speedBytesPerSec)} · ETA {formatEta(remaining, tr.speedBytesPerSec)}
+                              </span>
+                            </div>
+                          </div>
+                        )}
+
+                        {tr.errorMsg && (
+                          <p className="mt-2 text-xs text-[var(--accent-danger)]">{tr.errorMsg}</p>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          )}
+
+          {/* CLIPBOARD VIEW */}
+          {section === 'clipboard' && (
+            <div className="mx-auto max-w-4xl space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h1 className="text-xl font-semibold tracking-tight">Clipboard</h1>
+                  <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                    Opt-in synchronization with sensitive-content &amp; loop protection
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleToggleClipboardPaused}
+                    className="flex items-center gap-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)]"
+                  >
+                    {clipboardPaused ? <Play className="h-3.5 w-3.5 text-[var(--accent-success)]" aria-hidden="true" /> : <Pause className="h-3.5 w-3.5 text-[var(--accent-warning)]" aria-hidden="true" />}
+                    <span>{clipboardPaused ? 'Resume Sync' : 'Pause Sync'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSettingsOpen(true)}
+                    className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  >
+                    {settings.clipboardSync ? 'Auto-Sync: On' : 'Auto-Sync: Off (Opt-in)'}
+                  </button>
+                </div>
+              </div>
+
+              <form onSubmit={handlePushClipboard} className="space-y-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+                <label htmlFor="manual-clipboard-input" className="block text-xs font-medium text-[var(--text-primary)]">
+                  Manual Clipboard Push {activeTargetId ? `→ ${trustedDevices.find((d) => d.deviceId === activeTargetId)?.name ?? 'Selected Device'}` : ''}
+                </label>
+                <textarea
+                  id="manual-clipboard-input"
+                  rows={3}
+                  value={clipboardDraft}
+                  onChange={(e) => setClipboardDraft(e.target.value)}
+                  placeholder="Paste text, code snippet, or URL to push directly to your selected device…"
+                  className="mono w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
+                />
+                <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
+                  <span>Passwords, OTPs, private keys &amp; API tokens are automatically blocked.</span>
+                  <button
+                    type="submit"
+                    disabled={!activeTargetId || !clipboardDraft.trim()}
+                    className="rounded bg-[var(--text-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--bg-canvas)] disabled:opacity-40"
+                  >
+                    Push to Device
+                  </button>
+                </div>
+              </form>
+
+              <ul className="space-y-2">
+                {clipboardHistory.length === 0 ? (
+                  <li className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 text-center text-xs text-[var(--text-secondary)]">
+                    No clipboard items synced yet.
+                  </li>
+                ) : (
+                  clipboardHistory.map((entry) => (
+                    <li key={entry.id} className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5">
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
+                        <div className="flex items-center gap-2">
+                          <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 uppercase text-[var(--text-primary)]">
+                            {entry.contentType}
+                          </span>
+                          <span>{entry.direction === 'sent' ? 'Sent to' : 'From'} {entry.peerName}</span>
+                          <span>·</span>
+                          <span>{formatRelativeTime(entry.createdAt)}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyClipboardEntry(entry)}
+                          className="flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[var(--text-primary)]"
+                        >
+                          {copiedClipId === entry.id ? <Check className="h-3 w-3 text-[var(--accent-success)]" aria-hidden="true" /> : <Copy className="h-3 w-3" aria-hidden="true" />}
+                          <span>{copiedClipId === entry.id ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      </div>
+                      <pre className="mono mt-2 max-h-32 overflow-x-auto whitespace-pre-wrap break-all rounded bg-[var(--bg-canvas)] p-2.5 text-xs text-[var(--text-primary)]">
+                        {entry.content}
+                      </pre>
+                    </li>
+                  ))
+                )}
+              </ul>
+            </div>
+          )}
+
+          {/* DEVICES VIEW */}
+          {section === 'devices' && (
+            <div className="mx-auto max-w-4xl space-y-6">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h1 className="text-xl font-semibold tracking-tight">Devices</h1>
+                  <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                    Manage trusted identities, permissions, and LAN discovery
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPairInitialAddr('');
+                    setPairDialogOpen(true);
+                  }}
+                  className="flex items-center gap-1.5 rounded bg-[var(--text-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--bg-canvas)]"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Pair or Diagnose IP</span>
+                </button>
+              </div>
+
+              {pendingPairings.length > 0 && (
+                <section aria-label="Pending pairing approvals" className="space-y-2">
+                  <h2 className="text-xs font-medium uppercase tracking-wider text-[var(--accent-warning)]">
+                    Pending SAS Verification
+                  </h2>
+                  {pendingPairings.map((sess) => (
+                    <div key={sess.sessionId} className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--accent-warning)]/60 bg-[var(--bg-surface)] p-4">
+                      <div>
+                        <div className="text-sm font-medium text-[var(--text-primary)]">
+                          {sess.peer.name} ({osDisplay(sess.peer.os)})
+                        </div>
+                        <div className="mt-1 text-xs text-[var(--text-secondary)]">
+                          Confirm 6-digit SAS matches peer:{' '}
+                          <span className="mono tabular-nums font-semibold text-[var(--text-primary)]">
+                            {sess.sas.slice(0, 3)} {sess.sas.slice(3)}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void bridgeApi.rejectPendingPairing(sess.sessionId).then(refreshAll)}
+                          className="rounded border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--accent-danger)]"
+                        >
+                          Reject
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void bridgeApi.confirmPendingPairing(sess.sessionId).then(refreshAll)}
+                          className="rounded bg-[var(--text-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--bg-canvas)]"
+                        >
+                          Confirm &amp; Trust
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </section>
+              )}
+
+              <section aria-label="Trusted devices" className="space-y-2.5">
+                <h2 className="text-xs font-medium uppercase tracking-wider text-[var(--text-secondary)]">
+                  Trusted Devices
+                </h2>
+                {trustedDevices.length === 0 ? (
+                  <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 text-xs text-[var(--text-secondary)]">
+                    No trusted devices paired yet.
+                  </div>
+                ) : (
+                  <ul className="space-y-2.5">
+                    {trustedDevices.map((dev) => {
+                      const live = peerMap.get(dev.deviceId);
+                      return (
+                        <li key={dev.deviceId} className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <DeviceIcon os={dev.os} />
+                                {editingAliasId === dev.deviceId ? (
+                                  <form
+                                    onSubmit={(e) => {
+                                      e.preventDefault();
+                                      void handleSaveAlias(dev);
+                                    }}
+                                    className="flex items-center gap-1.5"
+                                  >
+                                    <input
+                                      type="text"
+                                      value={editingAliasValue}
+                                      onChange={(e) => setEditingAliasValue(e.target.value)}
+                                      className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-xs"
+                                    />
+                                    <button type="submit" className="text-xs text-[var(--accent-success)]">Save</button>
+                                  </form>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingAliasId(dev.deviceId);
+                                      setEditingAliasValue(dev.name);
+                                    }}
+                                    className="text-sm font-medium text-[var(--text-primary)] hover:underline"
+                                  >
+                                    {dev.name}
+                                  </button>
+                                )}
+                                <span
+                                  className={`inline-block h-2 w-2 rounded-full ${
+                                    live?.online ? 'bg-[var(--accent-success)]' : 'bg-[var(--text-secondary)]'
+                                  }`}
+                                  aria-hidden="true"
+                                />
+                                <span className="text-xs text-[var(--text-secondary)]">
+                                  {live?.online ? 'Online' : 'Offline'}
+                                </span>
+                              </div>
+                              <p className="mono tabular-nums mt-1 text-[11px] text-[var(--text-secondary)]">
+                                Pin: {dev.certSha256.slice(0, 16)}… · {dev.lastIp || 'No IP'}:{dev.port}
+                              </p>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void bridgeApi.updateTrustedDevice({ ...dev, favorite: !dev.favorite }).then(refreshAll)
+                                }
+                                className={`rounded border px-2.5 py-1 ${
+                                  dev.favorite
+                                    ? 'border-[var(--accent-warning)]/60 text-[var(--accent-warning)]'
+                                    : 'border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                                }`}
+                              >
+                                {dev.favorite ? 'Favorited' : 'Favorite'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void bridgeApi.updateTrustedDevice({ ...dev, autoAccept: !dev.autoAccept }).then(refreshAll)
+                                }
+                                className={`rounded border px-2.5 py-1 ${
+                                  dev.autoAccept
+                                    ? 'border-[var(--accent-success)]/60 text-[var(--accent-success)]'
+                                    : 'border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                                }`}
+                              >
+                                Auto-accept: {dev.autoAccept ? 'On' : 'Off'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void bridgeApi.updateTrustedDevice({ ...dev, allowClipboard: !dev.allowClipboard }).then(refreshAll)
+                                }
+                                className={`rounded border px-2.5 py-1 ${
+                                  dev.allowClipboard
+                                    ? 'border-[var(--accent-success)]/60 text-[var(--accent-success)]'
+                                    : 'border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                                }`}
+                              >
+                                Clipboard: {dev.allowClipboard ? 'On' : 'Off'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void bridgeApi.revokeDevice(dev.deviceId).then(refreshAll)}
+                                aria-label={`Revoke ${dev.name}`}
+                                className="flex items-center gap-1 rounded border border-[var(--border-subtle)] px-2.5 py-1 text-[var(--accent-danger)] hover:bg-[var(--bg-elevated)]"
+                              >
+                                <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                <span>Revoke</span>
+                              </button>
+                            </div>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </section>
+            </div>
+          )}
+        </div>
+      </main>
+
+      <PairingDialog
+        open={pairDialogOpen}
+        initialAddress={pairInitialAddr}
+        onClose={() => setPairDialogOpen(false)}
+        onPaired={() => void refreshAll()}
+      />
+
+      <SettingsDialog
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        settings={settings}
+        identity={identity}
+        theme={theme}
+        onThemeChange={setTheme}
+        onSaved={(next) => {
+          setSettings(next);
+          void refreshAll();
+        }}
+      />
+
+      <IncomingTransferDialog
+        transfer={approvalTransfer}
+        defaultPolicy={settings.conflictPolicy}
+        onRespond={handleRespondApproval}
+        onClose={() => setApprovalTransfer(null)}
+      />
+
+      <SendTextDialog
+        open={sendTextOpen}
+        devices={trustedDevices}
+        selectedDeviceId={activeTargetId}
+        onSend={handleSendText}
+        onClose={() => setSendTextOpen(false)}
+      />
+    </div>
+  );
+}
+
+export default App;
