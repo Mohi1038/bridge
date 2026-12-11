@@ -1,0 +1,471 @@
+package bridge
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"sync"
+
+	"github.com/bridge-connect/bridge/core/internal/clipboard"
+	"github.com/bridge-connect/bridge/core/internal/crypto"
+	"github.com/bridge-connect/bridge/core/internal/discovery"
+	"github.com/bridge-connect/bridge/core/internal/pairing"
+	"github.com/bridge-connect/bridge/core/internal/server"
+	"github.com/bridge-connect/bridge/core/internal/storage"
+	"github.com/bridge-connect/bridge/core/internal/transfer"
+)
+
+const DefaultPort = 53317
+
+// Config configures a Bridge Engine instance.
+type Config struct {
+	DataDir     string
+	DownloadDir string
+	DeviceName  string
+	OSName      string
+	ListenAddr  string // e.g. ":53317" or "127.0.0.1:0" for tests
+	DisableMDNS bool
+	ChunkSize   int64
+}
+
+// LocalIdentityInfo exposes public identity metadata to the UI.
+type LocalIdentityInfo struct {
+	DeviceID         string   `json:"deviceId"`
+	ShortFingerprint string   `json:"shortFingerprint"`
+	PublicKeyB64     string   `json:"publicKeyB64"`
+	CertSHA256       string   `json:"certSha256"`
+	Name             string   `json:"name"`
+	OS               string   `json:"os"`
+	Port             int      `json:"port"`
+	Endpoints        []string `json:"endpoints"`
+}
+
+// QRResult returns both structured QR metadata and the encoded bridge://pair URI.
+type QRResult struct {
+	Payload pairing.QRPayload `json:"payload"`
+	URI     string            `json:"uri"`
+}
+
+// Engine is the top-level coordinator consumed by the desktop (Wails) app and tests.
+type Engine struct {
+	mu        sync.RWMutex
+	cfg       Config
+	identity  *crypto.Identity
+	store     *storage.Store
+	settings  storage.Settings
+	pairing   *pairing.Manager
+	clipboard *clipboard.Manager
+	discovery *discovery.Service
+	node      *server.Node
+	listeners []func(server.Event)
+	ctx       context.Context
+	cancel    context.CancelFunc
+}
+
+// NewEngine initializes storage, cryptographic identity, discovery, pairing, and the TLS 1.3 node.
+func NewEngine(cfg Config) (*Engine, error) {
+	if cfg.DataDir == "" {
+		home, _ := os.UserHomeDir()
+		cfg.DataDir = filepath.Join(home, ".bridge")
+	}
+	if cfg.DownloadDir == "" {
+		home, _ := os.UserHomeDir()
+		cfg.DownloadDir = filepath.Join(home, "Downloads", "Bridge")
+	}
+	if cfg.DeviceName == "" {
+		hn, _ := os.Hostname()
+		if hn == "" {
+			hn = "Bridge Device"
+		}
+		cfg.DeviceName = hn
+	}
+	if cfg.OSName == "" {
+		cfg.OSName = runtime.GOOS
+	}
+	if cfg.ListenAddr == "" {
+		cfg.ListenAddr = fmt.Sprintf(":%d", DefaultPort)
+	}
+	if cfg.ChunkSize <= 0 {
+		cfg.ChunkSize = transfer.DefaultChunkSize
+	}
+
+	id, err := crypto.LoadOrCreateIdentity(cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	store, err := storage.Open(cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+
+	defaults := storage.Settings{
+		DeviceName:            cfg.DeviceName,
+		DownloadDir:           cfg.DownloadDir,
+		Port:                  DefaultPort,
+		ConflictPolicy:        storage.ConflictRename,
+		AutoAcceptTrusted:     false,
+		ClipboardSync:         false, // Strictly opt-in
+		QuietMode:             false,
+		LaunchAtStartup:       false,
+		ExcludedClipboardApps: []string{"1Password", "Bitwarden", "Keychain Access", "KeePassXC"},
+	}
+	settings, err := store.GetSettings(defaults)
+	if err != nil {
+		store.Close()
+		return nil, err
+	}
+
+	e := &Engine{
+		cfg:       cfg,
+		identity:  id,
+		store:     store,
+		settings:  settings,
+		pairing:   pairing.NewManager(id, store),
+		clipboard: clipboard.NewManager(store),
+	}
+
+	stagingDir := filepath.Join(cfg.DataDir, "staging")
+	e.node = server.NewNode(id, store, e.pairing, e.clipboard, stagingDir, cfg.OSName, e.GetSettings, e.broadcastEvent)
+	return e, nil
+}
+
+// Start starts the TLS 1.3 HTTPS server and optional mDNS discovery service.
+func (e *Engine) Start(ctx context.Context) error {
+	subCtx, cancel := context.WithCancel(ctx)
+	e.mu.Lock()
+	e.ctx = subCtx
+	e.cancel = cancel
+	e.mu.Unlock()
+
+	if err := e.node.Start(e.cfg.ListenAddr); err != nil {
+		return err
+	}
+
+	port := e.node.Port()
+	e.mu.Lock()
+	e.settings.Port = port
+	e.mu.Unlock()
+
+	e.discovery = discovery.NewService(e.identity, e.GetSettings().DeviceName, e.cfg.OSName, port, func(peers []discovery.DiscoveredPeer) {
+		e.broadcastEvent(server.Event{Type: "discovery:updated", Payload: peers})
+	})
+	if !e.cfg.DisableMDNS {
+		_ = e.discovery.Start(subCtx)
+	}
+	return nil
+}
+
+// Stop shuts down discovery, the TLS server, and SQLite cleanly.
+func (e *Engine) Stop(ctx context.Context) error {
+	e.mu.Lock()
+	cancel := e.cancel
+	e.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if e.discovery != nil {
+		e.discovery.Stop()
+	}
+	if e.node != nil {
+		_ = e.node.Stop(ctx)
+	}
+	if e.store != nil {
+		return e.store.Close()
+	}
+	return nil
+}
+
+// Subscribe registers a callback for real-time engine events.
+func (e *Engine) Subscribe(fn func(server.Event)) {
+	e.mu.Lock()
+	e.listeners = append(e.listeners, fn)
+	e.mu.Unlock()
+}
+
+func (e *Engine) broadcastEvent(ev server.Event) {
+	e.mu.RLock()
+	ls := make([]func(server.Event), len(e.listeners))
+	copy(ls, e.listeners)
+	e.mu.RUnlock()
+	for _, fn := range ls {
+		fn(ev)
+	}
+}
+
+// Addr returns the listening host:port of the node.
+func (e *Engine) Addr() string {
+	return e.node.Addr()
+}
+
+// Identity returns public identity and local endpoint details.
+func (e *Engine) Identity() LocalIdentityInfo {
+	cfg := e.GetSettings()
+	port := e.node.Port()
+	return LocalIdentityInfo{
+		DeviceID:         e.identity.DeviceID,
+		ShortFingerprint: crypto.ShortFingerprint(e.identity.DeviceID),
+		PublicKeyB64:     e.identity.PublicKeyBase64(),
+		CertSHA256:       e.identity.CertSHA256,
+		Name:             cfg.DeviceName,
+		OS:               e.cfg.OSName,
+		Port:             port,
+		Endpoints:        discovery.LocalEndpoints(port),
+	}
+}
+
+// GetSettings returns a thread-safe copy of current settings.
+func (e *Engine) GetSettings() storage.Settings {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.settings
+}
+
+// UpdateSettings persists new settings to SQLite.
+func (e *Engine) UpdateSettings(s storage.Settings) error {
+	if s.DeviceName == "" {
+		return errors.New("device name cannot be empty")
+	}
+	if s.DownloadDir == "" {
+		return errors.New("download directory cannot be empty")
+	}
+	if err := e.store.SaveSettings(s); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.settings = s
+	e.mu.Unlock()
+	if e.discovery != nil {
+		e.discovery.UpdateName(s.DeviceName)
+	}
+	return nil
+}
+
+// GenerateQR builds a single-use QR pairing payload and bridge://pair URI.
+func (e *Engine) GenerateQR() (QRResult, error) {
+	cfg := e.GetSettings()
+	eps := discovery.LocalEndpoints(e.node.Port())
+	if e.node.Addr() != "" {
+		if host, port, err := net.SplitHostPort(e.node.Addr()); err == nil && host == "127.0.0.1" {
+			eps = []string{net.JoinHostPort("127.0.0.1", port)}
+		}
+	}
+	p, uri, err := e.pairing.GenerateQR(cfg.DeviceName, e.cfg.OSName, eps)
+	if err != nil {
+		return QRResult{}, err
+	}
+	return QRResult{Payload: p, URI: uri}, nil
+}
+
+// PairByQR parses a scanned/pasted bridge://pair URI and establishes mutual trust.
+func (e *Engine) PairByQR(ctx context.Context, rawURI string) (pairing.PairResponse, error) {
+	qr, err := pairing.ParseQR(rawURI)
+	if err != nil {
+		return pairing.PairResponse{}, err
+	}
+	var lastErr error
+	for _, ep := range qr.Endpoints {
+		resp, err := e.node.PairWithEndpoint(ctx, ep, &qr, "")
+		if err == nil {
+			return resp, nil
+		}
+		lastErr = err
+	}
+	return pairing.PairResponse{}, fmt.Errorf("failed to reach peer endpoints: %w", lastErr)
+}
+
+// PairManual probes a host:port and initiates SAS/PIN pairing.
+func (e *Engine) PairManual(ctx context.Context, addr, pin string) (pairing.PairResponse, error) {
+	return e.node.PairWithEndpoint(ctx, addr, nil, pin)
+}
+
+// ConfirmPendingPairing approves an inbound SAS pairing session.
+func (e *Engine) ConfirmPendingPairing(sessionID string) (storage.TrustedDevice, error) {
+	dev, err := e.pairing.ConfirmSession(sessionID)
+	if err == nil {
+		e.broadcastEvent(server.Event{Type: "device:paired", Payload: dev})
+	}
+	return dev, err
+}
+
+// RejectPendingPairing rejects an inbound pairing session.
+func (e *Engine) RejectPendingPairing(sessionID string) {
+	e.pairing.RejectSession(sessionID)
+}
+
+// ListPendingPairings returns pending SAS pairing requests.
+func (e *Engine) ListPendingPairings() []pairing.PendingSession {
+	return e.pairing.ListPending()
+}
+
+// ProbeEndpoint runs connection diagnostics against an IP/host:port.
+func (e *Engine) ProbeEndpoint(ctx context.Context, addr string) (discovery.DiscoveredPeer, discovery.DiagnosticReport, error) {
+	return e.discovery.ProbeEndpoint(ctx, addr)
+}
+
+// ListDiscoveredPeers returns discovered LAN/manual peers merged with online status.
+func (e *Engine) ListDiscoveredPeers() []discovery.DiscoveredPeer {
+	if e.discovery == nil {
+		return nil
+	}
+	return e.discovery.ListPeers()
+}
+
+// ListTrustedDevices returns all paired devices.
+func (e *Engine) ListTrustedDevices(includeRevoked bool) ([]storage.TrustedDevice, error) {
+	return e.store.ListTrustedDevices(includeRevoked)
+}
+
+// UpdateTrustedDevice updates alias, favorite, autoAccept, or allowClipboard flags.
+func (e *Engine) UpdateTrustedDevice(d storage.TrustedDevice) error {
+	return e.store.UpsertTrustedDevice(d)
+}
+
+// RevokeDevice revokes a paired device and drops active sessions.
+func (e *Engine) RevokeDevice(deviceID string) error {
+	e.node.InvalidatePeerClient(deviceID)
+	return e.store.RevokeDevice(deviceID)
+}
+
+// DeleteDevice removes a device from SQLite.
+func (e *Engine) DeleteDevice(deviceID string) error {
+	e.node.InvalidatePeerClient(deviceID)
+	return e.store.DeleteDevice(deviceID)
+}
+
+// SendFiles initiates a resumable chunked file/folder transfer to a trusted device.
+func (e *Engine) SendFiles(ctx context.Context, deviceID string, paths []string) (*storage.TransferRecord, error) {
+	peer, addr, err := e.resolveTrustedPeerAddr(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	return e.node.SendFiles(ctx, peer, addr, paths, e.cfg.ChunkSize)
+}
+
+// SendText sends plain text or a URL to a trusted device.
+func (e *Engine) SendText(ctx context.Context, deviceID, text string) (*storage.TransferRecord, error) {
+	peer, addr, err := e.resolveTrustedPeerAddr(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	return e.node.SendText(ctx, peer, addr, text)
+}
+
+// RespondIncomingTransfer accepts or rejects an incoming transfer request.
+func (e *Engine) RespondIncomingTransfer(transferID string, accept bool, policy storage.ConflictPolicy) (*storage.TransferRecord, error) {
+	return e.node.RespondIncomingTransfer(transferID, accept, policy)
+}
+
+// PauseTransfer pauses an active outbound transfer.
+func (e *Engine) PauseTransfer(transferID string) error {
+	return e.node.PauseOutboundTransfer(transferID)
+}
+
+// ResumeTransfer resumes a paused or interrupted transfer from its missing chunks.
+func (e *Engine) ResumeTransfer(transferID string) error {
+	return e.node.ResumeOutboundTransfer(transferID)
+}
+
+// CancelTransfer cancels an active transfer.
+func (e *Engine) CancelTransfer(ctx context.Context, transferID string) error {
+	return e.node.CancelOutboundTransfer(ctx, transferID)
+}
+
+// ListTransfers returns transfer history, optionally filtered by query.
+func (e *Engine) ListTransfers(query string, limit int) ([]storage.TransferRecord, error) {
+	return e.store.ListTransfers(query, limit)
+}
+
+// GetTransfer returns a single transfer record by ID.
+func (e *Engine) GetTransfer(id string) (*storage.TransferRecord, error) {
+	return e.store.GetTransfer(id)
+}
+
+// PushClipboard manually pushes text/URL to a trusted peer after sensitive-content checks.
+func (e *Engine) PushClipboard(ctx context.Context, deviceID, content, sourceApp string) (storage.ClipboardEntry, error) {
+	sens := clipboard.CheckSensitivity(content, sourceApp, e.GetSettings().ExcludedClipboardApps)
+	if sens.Blocked {
+		return storage.ClipboardEntry{}, fmt.Errorf("blocked by sensitive-content guard: %s", sens.Reason)
+	}
+	peer, addr, err := e.resolveTrustedPeerAddr(deviceID)
+	if err != nil {
+		return storage.ClipboardEntry{}, err
+	}
+	return e.node.PushClipboard(ctx, peer, addr, content)
+}
+
+// BroadcastClipboard sends local clipboard text to all online trusted peers with clipboard permission,
+// respecting opt-in, pause state, loop prevention, and sensitive-content filtering.
+func (e *Engine) BroadcastClipboard(ctx context.Context, content, sourceApp string) ([]storage.ClipboardEntry, string, error) {
+	ok, reason := e.clipboard.ShouldBroadcastLocal(content, sourceApp, e.GetSettings())
+	if !ok {
+		return nil, reason, nil
+	}
+	devs, err := e.store.ListTrustedDevices(false)
+	if err != nil {
+		return nil, "", err
+	}
+	var sent []storage.ClipboardEntry
+	for _, d := range devs {
+		if !d.AllowClipboard {
+			continue
+		}
+		addr := e.bestAddrForDevice(d)
+		if addr == "" {
+			continue
+		}
+		entry, err := e.node.PushClipboard(ctx, d, addr, content)
+		if err == nil {
+			sent = append(sent, entry)
+		}
+	}
+	return sent, "", nil
+}
+
+// SetClipboardPaused pauses or resumes automatic clipboard syncing.
+func (e *Engine) SetClipboardPaused(paused bool) {
+	e.clipboard.SetPaused(paused)
+}
+
+// IsClipboardPaused reports whether automatic clipboard sync is paused.
+func (e *Engine) IsClipboardPaused() bool {
+	return e.clipboard.IsPaused()
+}
+
+// ListClipboardHistory returns recent clipboard entries.
+func (e *Engine) ListClipboardHistory(limit int) ([]storage.ClipboardEntry, error) {
+	return e.store.ListClipboardEntries(limit)
+}
+
+func (e *Engine) resolveTrustedPeerAddr(deviceID string) (storage.TrustedDevice, string, error) {
+	peer, err := e.store.GetTrustedDevice(deviceID)
+	if err != nil {
+		return storage.TrustedDevice{}, "", err
+	}
+	if peer == nil || peer.Revoked {
+		return storage.TrustedDevice{}, "", errors.New("device is not trusted or has been revoked")
+	}
+	addr := e.bestAddrForDevice(*peer)
+	if addr == "" {
+		return storage.TrustedDevice{}, "", errors.New("no reachable address for device")
+	}
+	return *peer, addr, nil
+}
+
+func (e *Engine) bestAddrForDevice(d storage.TrustedDevice) string {
+	if e.discovery != nil {
+		for _, p := range e.discovery.ListPeers() {
+			if p.DeviceID == d.DeviceID && len(p.Addresses) > 0 && p.Port > 0 {
+				return net.JoinHostPort(p.Addresses[0], strconv.Itoa(p.Port))
+			}
+		}
+	}
+	if d.LastIP != "" && d.Port > 0 {
+		return net.JoinHostPort(d.LastIP, strconv.Itoa(d.Port))
+	}
+	return ""
+}
