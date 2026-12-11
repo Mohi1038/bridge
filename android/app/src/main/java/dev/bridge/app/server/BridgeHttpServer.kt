@@ -1,0 +1,615 @@
+package dev.bridge.app.server
+
+import android.content.ContentValues
+import android.content.Context
+import android.os.Environment
+import android.provider.MediaStore
+import dev.bridge.app.crypto.BridgeIdentity
+import dev.bridge.app.data.BridgeRepository
+import dev.bridge.app.data.ClipboardItem
+import dev.bridge.app.data.PendingPairSession
+import dev.bridge.app.data.TransferItemState
+import dev.bridge.app.data.TransferRecord
+import dev.bridge.app.data.TrustedDevice
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.RandomAccessFile
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.security.MessageDigest
+import java.security.cert.X509Certificate
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import javax.net.ssl.SSLServerSocket
+import javax.net.ssl.SSLSocket
+
+/**
+ * Embedded TLS 1.3 mTLS server on Android implementing the BRIDGE/1 wire protocol
+ * for receiving files, text, pairing requests, and clipboard pushes from MacBook/desktop peers.
+ */
+class BridgeHttpServer(
+    private val context: Context,
+    private val identity: BridgeIdentity,
+    private val repo: BridgeRepository,
+    private val onIncomingApproval: (TransferRecord) -> Unit,
+    private val onClipboardReceived: (ClipboardItem) -> Unit,
+) {
+    private val executor = Executors.newCachedThreadPool()
+    private val activeTokens = ConcurrentHashMap<String, Long>()
+    private var serverSocket: SSLServerSocket? = null
+    @Volatile
+    private var running = false
+
+    fun registerSingleUseQrToken(nonce: String, expiresAtSec: Long) {
+        activeTokens[nonce] = expiresAtSec
+    }
+
+    fun localIpv4Endpoints(port: Int): List<String> {
+        val eps = mutableListOf<String>()
+        runCatching {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            while (ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        eps.add("${addr.hostAddress}:$port")
+                    }
+                }
+            }
+        }
+        return eps.ifEmpty { listOf("127.0.0.1:$port") }
+    }
+
+    fun start(port: Int = repo.getSettings().listenPort) {
+        if (running) return
+        running = true
+        executor.execute {
+            runCatching {
+                val ssf = identity.buildServerSocketFactory()
+                val ss = ssf.createServerSocket(port) as SSLServerSocket
+                ss.enabledProtocols = arrayOf("TLSv1.3")
+                ss.wantClientAuth = true
+                serverSocket = ss
+                while (running) {
+                    val sock = ss.accept() as SSLSocket
+                    executor.execute { handleSocket(sock) }
+                }
+            }
+        }
+    }
+
+    fun stop() {
+        running = false
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+    }
+
+    private fun handleSocket(sock: SSLSocket) {
+        sock.use { s ->
+            s.soTimeout = 30_000
+            runCatching {
+                s.startHandshake()
+                val input = BufferedInputStream(s.inputStream, 64 * 1024)
+                val out = s.outputStream
+                val remoteIp = s.inetAddress.hostAddress ?: ""
+                val peerCert = runCatching {
+                    s.session.peerCertificates.firstOrNull() as? X509Certificate
+                }.getOrNull()
+
+                while (running) {
+                    val req = readHttpRequest(input) ?: break
+                    dispatch(req, remoteIp, peerCert, out)
+                    if (req.headers["connection"]?.equals("close", ignoreCase = true) == true) break
+                }
+            }
+        }
+    }
+
+    private data class HttpRequest(
+        val method: String,
+        val path: String,
+        val headers: Map<String, String>,
+        val body: ByteArray,
+    )
+
+    private fun readHttpRequest(input: BufferedInputStream): HttpRequest? {
+        val headerBuf = ByteArrayOutputStream()
+        var prev = -1
+        var cur: Int
+        var crlfCount = 0
+        while (true) {
+            cur = input.read()
+            if (cur == -1) return null
+            headerBuf.write(cur)
+            if (headerBuf.size() > 65536) return null
+            if (prev == '\r'.code && cur == '\n'.code) {
+                crlfCount++
+                if (crlfCount == 2) break
+            } else if (cur != '\r'.code) {
+                crlfCount = 0
+            }
+            prev = cur
+        }
+
+        val headerStr = headerBuf.toString(Charsets.UTF_8.name())
+        val lines = headerStr.split("\r\n").filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return null
+        val parts = lines[0].split(" ")
+        if (parts.size < 2) return null
+        val method = parts[0].uppercase()
+        val rawPath = parts[1].substringBefore('?')
+
+        val headers = mutableMapOf<String, String>()
+        for (i in 1 until lines.size) {
+            val idx = lines[i].indexOf(':')
+            if (idx > 0) {
+                headers[lines[i].substring(0, idx).trim().lowercase()] = lines[i].substring(idx + 1).trim()
+            }
+        }
+
+        val contentLen = headers["content-length"]?.toIntOrNull() ?: 0
+        if (contentLen < 0 || contentLen > 8 * 1024 * 1024) return null
+        val body = ByteArray(contentLen)
+        var offset = 0
+        while (offset < contentLen) {
+            val n = input.read(body, offset, contentLen - offset)
+            if (n < 0) return null
+            offset += n
+        }
+        return HttpRequest(method, rawPath, headers, body)
+    }
+
+    private fun dispatch(req: HttpRequest, remoteIp: String, peerCert: X509Certificate?, out: OutputStream) {
+        val path = req.path
+        when {
+            req.method == "GET" && path == "/v1/health" -> handleHealth(out)
+            req.method == "POST" && path == "/v1/pair/request" -> handlePairRequest(req, remoteIp, peerCert, out)
+            else -> {
+                val trusted = authenticateTrustedPeer(peerCert, remoteIp)
+                if (trusted == null) {
+                    writeJson(out, 403, JSONObject().put("error", "device is not trusted or revoked"))
+                    return
+                }
+                when {
+                    req.method == "POST" && path == "/v1/transfers/init" -> handleTransferInit(req, trusted, out)
+                    req.method == "GET" && path.startsWith("/v1/transfers/") && path.endsWith("/status") -> {
+                        val id = path.removePrefix("/v1/transfers/").removeSuffix("/status")
+                        handleTransferStatus(id, trusted, out)
+                    }
+                    req.method == "PUT" && path.startsWith("/v1/transfers/") && path.contains("/chunks/") -> {
+                        val segs = path.removePrefix("/v1/transfers/").split("/")
+                        if (segs.size == 4 && segs[1] == "chunks") {
+                            handlePutChunk(segs[0], segs[2].toIntOrNull() ?: -1, segs[3].toIntOrNull() ?: -1, req, trusted, out)
+                        } else {
+                            writeJson(out, 404, JSONObject().put("error", "not found"))
+                        }
+                    }
+                    req.method == "POST" && path.startsWith("/v1/transfers/") && path.endsWith("/commit") -> {
+                        val id = path.removePrefix("/v1/transfers/").removeSuffix("/commit")
+                        handleCommit(id, trusted, out)
+                    }
+                    req.method == "POST" && path.startsWith("/v1/transfers/") && path.endsWith("/cancel") -> {
+                        val id = path.removePrefix("/v1/transfers/").removeSuffix("/cancel")
+                        handleCancel(id, trusted, out)
+                    }
+                    req.method == "POST" && path == "/v1/clipboard" -> handleClipboard(req, trusted, out)
+                    else -> writeJson(out, 404, JSONObject().put("error", "endpoint not found"))
+                }
+            }
+        }
+    }
+
+    private fun authenticateTrustedPeer(peerCert: X509Certificate?, remoteIp: String): TrustedDevice? {
+        if (peerCert == null) return null
+        val verified = BridgeIdentity.extractPeerIdentity(peerCert) ?: return null
+        val dev = repo.getTrustedDevice(verified.deviceId) ?: return null
+        if (dev.revoked || !dev.certSha256.equals(verified.certSha256, ignoreCase = true)) return null
+        if (remoteIp.isNotBlank() && remoteIp != dev.lastIp) {
+            repo.upsertTrustedDevice(dev.copy(lastIp = remoteIp, lastSeenAt = System.currentTimeMillis()))
+        }
+        return dev
+    }
+
+    private fun handleHealth(out: OutputStream) {
+        val cfg = repo.getSettings()
+        val obj = JSONObject().apply {
+            put("protocolVersion", "BRIDGE/1")
+            put("deviceId", identity.deviceId)
+            put("name", cfg.deviceName)
+            put("os", "android")
+            put("publicKeyB64", identity.publicKeyB64)
+            put("certSha256", identity.certSha256)
+            put("port", cfg.listenPort)
+        }
+        writeJson(out, 200, obj)
+    }
+
+    private fun handlePairRequest(req: HttpRequest, remoteIp: String, peerCert: X509Certificate?, out: OutputStream) {
+        val body = runCatching { JSONObject(req.body.toString(Charsets.UTF_8)) }.getOrNull()
+        if (body == null) {
+            writeJson(out, 400, JSONObject().put("error", "invalid json"))
+            return
+        }
+        val devId = body.optString("deviceId")
+        val name = body.optString("name", "Desktop")
+        val os = body.optString("os", "darwin")
+        val pubB64 = body.optString("publicKeyB64")
+        val certHash = body.optString("certSha256")
+        val peerNonce = body.optString("nonce")
+        val qrToken = body.optString("qrToken")
+        val port = body.optInt("port", 53317)
+
+        if (peerCert != null) {
+            val verified = BridgeIdentity.extractPeerIdentity(peerCert)
+            if (verified == null || verified.deviceId != devId || !verified.certSha256.equals(certHash, ignoreCase = true)) {
+                writeJson(out, 401, JSONObject().put("error", "identity mismatch with TLS cert"))
+                return
+            }
+        }
+
+        var autoApproved = false
+        if (qrToken.isNotBlank()) {
+            val exp = activeTokens.remove(qrToken)
+            if (exp == null || System.currentTimeMillis() / 1000L > exp) {
+                writeJson(out, 403, JSONObject().put("error", "invalid or expired QR token"))
+                return
+            }
+            autoApproved = true
+        }
+
+        val localNonce = BridgeIdentity.randomNonceHex(16)
+        val sas = BridgeIdentity.deriveSAS(identity.deviceId, devId, localNonce, peerNonce)
+        val sessionId = BridgeIdentity.randomNonceHex(12)
+        val peer = TrustedDevice(
+            deviceId = devId,
+            name = name,
+            os = os,
+            publicKeyB64 = pubB64,
+            certSha256 = certHash,
+            lastIp = remoteIp,
+            port = port,
+            lastSeenAt = System.currentTimeMillis(),
+        )
+
+        if (autoApproved) {
+            repo.upsertTrustedDevice(peer)
+        } else {
+            repo.addPendingPair(
+                PendingPairSession(
+                    sessionId = sessionId,
+                    peer = peer,
+                    sas = sas,
+                    expiresAt = System.currentTimeMillis() + 300_000L,
+                )
+            )
+        }
+
+        val cfg = repo.getSettings()
+        writeJson(
+            out,
+            200,
+            JSONObject().apply {
+                put("deviceId", identity.deviceId)
+                put("name", cfg.deviceName)
+                put("os", "android")
+                put("publicKeyB64", identity.publicKeyB64)
+                put("certSha256", identity.certSha256)
+                put("nonce", localNonce)
+                put("sas", sas)
+                put("autoApproved", autoApproved)
+                put("sessionId", sessionId)
+            }
+        )
+    }
+
+    private fun handleTransferInit(req: HttpRequest, peer: TrustedDevice, out: OutputStream) {
+        val body = runCatching { JSONObject(req.body.toString(Charsets.UTF_8)) }.getOrNull()
+        if (body == null) {
+            writeJson(out, 400, JSONObject().put("error", "invalid json"))
+            return
+        }
+        val transferId = body.optString("transferId")
+        val existing = repo.getTransfer(transferId)
+        if (existing != null) {
+            if (existing.peerDeviceId != peer.deviceId) {
+                writeJson(out, 403, JSONObject().put("error", "transfer belongs to another peer"))
+                return
+            }
+            writeJson(out, 200, buildInitResponse(existing))
+            return
+        }
+
+        val kind = body.optString("kind", "file")
+        val cfg = repo.getSettings()
+        val policy = body.optString("conflictPolicy").ifBlank { cfg.conflictPolicy }
+        val itemsArr = body.optJSONArray("items") ?: JSONArray()
+        val stageDir = File(repo.stagingDir, transferId).apply { mkdirs() }
+        val items = mutableListOf<TransferItemState>()
+        var totalBytes = 0L
+
+        for (i in 0 until itemsArr.length()) {
+            val o = itemsArr.getJSONObject(i)
+            val safeRel = sanitizeRelativePath(o.optString("relPath"))
+            if (safeRel == null) {
+                writeJson(out, 400, JSONObject().put("error", "unsafe relative path"))
+                return
+            }
+            val sizeBytes = o.optLong("sizeBytes", 0L)
+            totalBytes += sizeBytes
+            items.add(
+                TransferItemState(
+                    itemIndex = o.optInt("itemIndex", i),
+                    relPath = safeRel,
+                    sizeBytes = sizeBytes,
+                    sha256Expected = o.optString("sha256Expected").lowercase(),
+                    chunkSize = o.optLong("chunkSize", 4L * 1024 * 1024),
+                    totalChunks = o.optInt("totalChunks", 1),
+                    stagingPath = File(stageDir, "item-$i.bridgepart").absolutePath,
+                    textContent = o.optString("textContent", ""),
+                )
+            )
+        }
+
+        val autoAccept = peer.autoAccept || cfg.autoAcceptTrusted
+        val status = if (autoAccept) "in_progress" else "pending_approval"
+        val tr = TransferRecord(
+            id = transferId,
+            direction = "receive",
+            kind = kind,
+            peerDeviceId = peer.deviceId,
+            peerName = peer.name,
+            status = status,
+            conflictPolicy = policy,
+            totalBytes = totalBytes,
+            totalFiles = items.size,
+            items = items,
+        )
+        repo.upsertTransfer(tr)
+        if (status == "pending_approval") {
+            onIncomingApproval(tr)
+        }
+        writeJson(out, 200, buildInitResponse(tr))
+    }
+
+    private fun handleTransferStatus(id: String, peer: TrustedDevice, out: OutputStream) {
+        val tr = repo.getTransfer(id)
+        if (tr == null) {
+            writeJson(out, 404, JSONObject().put("error", "transfer not found"))
+            return
+        }
+        if (tr.peerDeviceId != peer.deviceId) {
+            writeJson(out, 403, JSONObject().put("error", "forbidden"))
+            return
+        }
+        writeJson(
+            out,
+            200,
+            buildInitResponse(tr).apply {
+                put("transferredBytes", tr.transferredBytes)
+                put("totalBytes", tr.totalBytes)
+            }
+        )
+    }
+
+    private fun handlePutChunk(
+        transferId: String,
+        itemIndex: Int,
+        chunkIndex: Int,
+        req: HttpRequest,
+        peer: TrustedDevice,
+        out: OutputStream,
+    ) {
+        val tr = repo.getTransfer(transferId)
+        if (tr == null) {
+            writeJson(out, 404, JSONObject().put("error", "transfer not found"))
+            return
+        }
+        if (tr.peerDeviceId != peer.deviceId) {
+            writeJson(out, 403, JSONObject().put("error", "forbidden"))
+            return
+        }
+        if (tr.status == "rejected" || tr.status == "cancelled") {
+            writeJson(out, 409, JSONObject().put("error", "transfer rejected or cancelled"))
+            return
+        }
+        val item = tr.items.getOrNull(itemIndex)
+        if (item == null || chunkIndex < 0 || chunkIndex >= item.totalChunks) {
+            writeJson(out, 400, JSONObject().put("error", "invalid item/chunk index"))
+            return
+        }
+        val expectedHash = req.headers["x-chunk-sha256"]?.lowercase().orEmpty()
+        val actualHash = BridgeIdentity.sha256Hex(req.body)
+        if (expectedHash.isNotBlank() && expectedHash != actualHash) {
+            writeJson(out, 422, JSONObject().put("error", "chunk sha256 mismatch"))
+            return
+        }
+
+        RandomAccessFile(File(item.stagingPath), "rw").use { raf ->
+            raf.seek(chunkIndex.toLong() * item.chunkSize)
+            raf.write(req.body)
+        }
+        val newlyAdded = item.receivedChunks.add(chunkIndex)
+        val delta = if (newlyAdded) req.body.size.toLong() else 0L
+        repo.upsertTransfer(tr.copy(status = "in_progress", transferredBytes = tr.transferredBytes + delta))
+        writeJson(
+            out,
+            200,
+            JSONObject().apply {
+                put("verified", true)
+                put("receivedChunks", item.receivedChunks.size)
+                put("totalChunks", item.totalChunks)
+            }
+        )
+    }
+
+    private fun handleCommit(transferId: String, peer: TrustedDevice, out: OutputStream) {
+        val tr = repo.getTransfer(transferId)
+        if (tr == null || tr.peerDeviceId != peer.deviceId) {
+            writeJson(out, 404, JSONObject().put("error", "transfer not found"))
+            return
+        }
+        val savedPaths = JSONArray()
+        for (item in tr.items) {
+            if (tr.kind == "text" || tr.kind == "url") {
+                item.status = "completed"
+                continue
+            }
+            val stage = File(item.stagingPath)
+            if (item.missingChunks().isNotEmpty()) {
+                writeJson(out, 409, JSONObject().put("error", "missing chunks"))
+                return
+            }
+            val actualSha = fileSha256(stage)
+            if (item.sha256Expected.isNotBlank() && !actualSha.equals(item.sha256Expected, ignoreCase = true)) {
+                repo.upsertTransfer(tr.copy(status = "failed", errorMsg = "SHA-256 verification failed"))
+                writeJson(out, 422, JSONObject().put("error", "SHA-256 mismatch"))
+                return
+            }
+            val saved = saveToDownloads(stage, item.relPath)
+            item.finalPath = saved
+            item.status = "completed"
+            savedPaths.put(saved)
+        }
+        File(repo.stagingDir, transferId).deleteRecursively()
+        repo.upsertTransfer(tr.copy(status = "completed", transferredBytes = tr.totalBytes))
+        writeJson(
+            out,
+            200,
+            JSONObject().apply {
+                put("transferId", tr.id)
+                put("status", "completed")
+                put("savedPaths", savedPaths)
+            }
+        )
+    }
+
+    private fun handleCancel(transferId: String, peer: TrustedDevice, out: OutputStream) {
+        val tr = repo.getTransfer(transferId)
+        if (tr != null && tr.peerDeviceId == peer.deviceId) {
+            repo.upsertTransfer(tr.copy(status = "cancelled", errorMsg = "Cancelled by peer"))
+            File(repo.stagingDir, transferId).deleteRecursively()
+        }
+        writeJson(out, 200, JSONObject().put("cancelled", true))
+    }
+
+    private fun handleClipboard(req: HttpRequest, peer: TrustedDevice, out: OutputStream) {
+        val cfg = repo.getSettings()
+        if (!cfg.clipboardSync || !peer.allowClipboard) {
+            writeJson(out, 403, JSONObject().put("error", "clipboard sync disabled for this device"))
+            return
+        }
+        val body = runCatching { JSONObject(req.body.toString(Charsets.UTF_8)) }.getOrNull()
+        val content = body?.optString("content").orEmpty()
+        if (content.isBlank()) {
+            writeJson(out, 400, JSONObject().put("error", "empty content"))
+            return
+        }
+        val entry = ClipboardItem(
+            id = UUID.randomUUID().toString(),
+            peerDeviceId = peer.deviceId,
+            peerName = peer.name,
+            direction = "received",
+            contentType = repo.classifyClipboardType(content),
+            content = content,
+        )
+        repo.addClipboardItem(entry)
+        onClipboardReceived(entry)
+        writeJson(out, 200, JSONObject().put("id", entry.id).put("received", true))
+    }
+
+    private fun saveToDownloads(stagedFile: File, relPath: String): String {
+        val cleanName = File(relPath).name
+        val subDir = File(relPath).parent?.replace("\\", "/")?.trim('/') ?: ""
+        val relativeCollection = if (subDir.isNotBlank()) "${Environment.DIRECTORY_DOWNLOADS}/Bridge/$subDir" else "${Environment.DIRECTORY_DOWNLOADS}/Bridge"
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, cleanName)
+            put(MediaStore.Downloads.RELATIVE_PATH, relativeCollection)
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+        if (uri != null) {
+            resolver.openOutputStream(uri)?.use { out ->
+                stagedFile.inputStream().use { inp -> inp.copyTo(out) }
+            }
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            stagedFile.delete()
+            return "$relativeCollection/$cleanName"
+        }
+        val fallbackDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Bridge/$subDir").apply { mkdirs() }
+        val dst = File(fallbackDir, cleanName)
+        stagedFile.copyTo(dst, overwrite = true)
+        stagedFile.delete()
+        return dst.absolutePath
+    }
+
+    private fun buildInitResponse(tr: TransferRecord): JSONObject {
+        val arr = JSONArray()
+        tr.items.forEach { it ->
+            val missing = JSONArray().apply { it.missingChunks().forEach { idx -> put(idx) } }
+            arr.put(JSONObject().apply {
+                put("itemIndex", it.itemIndex)
+                put("status", it.status)
+                put("missingChunks", missing)
+                put("receivedCount", it.receivedChunks.size)
+                put("totalChunks", it.totalChunks)
+            })
+        }
+        return JSONObject().apply {
+            put("transferId", tr.id)
+            put("status", tr.status)
+            put("items", arr)
+        }
+    }
+
+    private fun sanitizeRelativePath(raw: String): String? {
+        if (raw.isBlank() || raw.contains('\u0000')) return null
+        val norm = raw.replace('\\', '/')
+        if (norm.startsWith("/") || (norm.length >= 2 && norm[1] == ':')) return null
+        val clean = norm.split('/').filter { it.isNotEmpty() && it != "." }
+        if (clean.isEmpty() || clean.any { it == ".." }) return null
+        return clean.joinToString("/")
+    }
+
+    private fun fileSha256(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { inp ->
+            val buf = ByteArray(256 * 1024)
+            while (true) {
+                val n = inp.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun writeJson(out: OutputStream, status: Int, obj: JSONObject) {
+        val bytes = obj.toString().toByteArray(Charsets.UTF_8)
+        val reason = when (status) {
+            200 -> "OK"
+            400 -> "Bad Request"
+            401 -> "Unauthorized"
+            403 -> "Forbidden"
+            404 -> "Not Found"
+            409 -> "Conflict"
+            422 -> "Unprocessable Entity"
+            else -> "Error"
+        }
+        val header = "HTTP/1.1 $status $reason\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: keep-alive\r\n\r\n"
+        out.write(header.toByteArray(Charsets.US_ASCII))
+        out.write(bytes)
+        out.flush()
+    }
+}
