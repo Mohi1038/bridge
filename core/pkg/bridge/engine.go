@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bridge-connect/bridge/core/internal/automate"
 	"github.com/bridge-connect/bridge/core/internal/clipboard"
 	"github.com/bridge-connect/bridge/core/internal/crypto"
 	"github.com/bridge-connect/bridge/core/internal/discovery"
@@ -69,6 +70,7 @@ type Engine struct {
 	inbox     *inbox.Service
 	handoff   *handoff.Service
 	search    *search.Service
+	automate  *automate.Service
 	discovery *discovery.Service
 	node      *server.Node
 	listeners []func(server.Event)
@@ -140,6 +142,9 @@ func NewEngine(cfg Config) (*Engine, error) {
 	}
 	e.handoff = handoff.NewService(store, e.inbox)
 	e.search = search.NewService(store)
+	e.automate = automate.NewService(store, e.inbox, e.handoff, e.GetSettings, func(evType string, payload any) {
+		e.broadcastEvent(server.Event{Type: evType, Payload: payload})
+	})
 
 	stagingDir := filepath.Join(cfg.DataDir, "staging")
 	e.node = server.NewNode(id, store, e.pairing, e.clipboard, e.inbox, e.handoff, stagingDir, cfg.OSName, e.GetSettings, e.broadcastEvent)
@@ -158,6 +163,7 @@ func (e *Engine) Start(ctx context.Context) error {
 		return err
 	}
 	_, _ = e.inbox.PurgeExpiredTrash(inbox.DefaultTrashRetention)
+	_ = e.automate.SeedDefaultTemplates()
 	if hits, err := e.search.Search(storage.SearchQuery{Limit: 1}); err == nil && len(hits) == 0 {
 		_ = e.search.Reindex()
 	}
@@ -214,6 +220,35 @@ func (e *Engine) broadcastEvent(ev server.Event) {
 	e.mu.RUnlock()
 	for _, fn := range ls {
 		fn(ev)
+	}
+	e.dispatchAutomation(ev)
+}
+
+func (e *Engine) dispatchAutomation(ev server.Event) {
+	if e.automate == nil {
+		return
+	}
+	switch ev.Type {
+	case "inbox:updated":
+		if item, ok := ev.Payload.(storage.InboxItem); ok {
+			e.automate.HandleInboxAdded(item)
+		} else if itemPtr, ok := ev.Payload.(*storage.InboxItem); ok && itemPtr != nil {
+			e.automate.HandleInboxAdded(*itemPtr)
+		}
+	case "transfer:updated":
+		if trPtr, ok := ev.Payload.(*storage.TransferRecord); ok && trPtr != nil && trPtr.Status == storage.StatusCompleted {
+			e.automate.HandleTransferCompleted(*trPtr)
+		} else if tr, ok := ev.Payload.(storage.TransferRecord); ok && tr.Status == storage.StatusCompleted {
+			e.automate.HandleTransferCompleted(tr)
+		}
+	case "handoff:received":
+		if pkg, ok := ev.Payload.(storage.HandoffPackage); ok {
+			e.automate.HandleHandoffReceived(pkg)
+		}
+	case "clipboard:received":
+		if entry, ok := ev.Payload.(storage.ClipboardEntry); ok {
+			e.automate.HandleClipboardReceived(entry)
+		}
 	}
 }
 
@@ -649,6 +684,36 @@ func (e *Engine) IsClipboardPaused() bool {
 // ListClipboardHistory returns recent clipboard entries.
 func (e *Engine) ListClipboardHistory(limit int) ([]storage.ClipboardEntry, error) {
 	return e.store.ListClipboardEntries(limit)
+}
+
+// ListAutomationRules lists all saved Trigger -> Condition -> Action rules.
+func (e *Engine) ListAutomationRules() ([]storage.AutomationRule, error) {
+	return e.automate.ListRules()
+}
+
+// SaveAutomationRule creates or updates an automation rule after strict allowlist validation.
+func (e *Engine) SaveAutomationRule(rule storage.AutomationRule) (storage.AutomationRule, error) {
+	return e.automate.SaveRule(rule)
+}
+
+// ToggleAutomationRule enables or disables an automation rule.
+func (e *Engine) ToggleAutomationRule(id string, enabled bool) error {
+	return e.automate.ToggleRule(id, enabled)
+}
+
+// DeleteAutomationRule deletes an automation rule.
+func (e *Engine) DeleteAutomationRule(id string) error {
+	return e.automate.DeleteRule(id)
+}
+
+// ListAutomationRuns returns recent automation execution history.
+func (e *Engine) ListAutomationRuns(limit int) ([]storage.AutomationRun, error) {
+	return e.automate.ListRuns(limit)
+}
+
+// RespondAutomationRun approves or rejects a pending confirmation run.
+func (e *Engine) RespondAutomationRun(runID string, approve bool) (*storage.AutomationRun, error) {
+	return e.automate.RespondRun(runID, approve)
 }
 
 func (e *Engine) resolveTrustedPeerAddr(deviceID string) (storage.TrustedDevice, string, error) {

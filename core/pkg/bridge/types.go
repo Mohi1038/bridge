@@ -30,4 +30,6 @@ type (
 	SearchQuery      = storage.SearchQuery
 	SearchResult     = storage.SearchResult
 	AnalysisResult   = intel.AnalysisResult
+	AutomationRule   = storage.AutomationRule
+	AutomationRun    = storage.AutomationRun
 )

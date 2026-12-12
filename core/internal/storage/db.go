@@ -205,6 +205,40 @@ type SearchResult struct {
 	Score      float64 `json:"score"`
 }
 
+// AutomationRule defines a local Trigger -> Condition -> Action rule.
+type AutomationRule struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Description    string `json:"description"`
+	Enabled        bool   `json:"enabled"`
+	RequireConfirm bool   `json:"requireConfirm"`
+	TriggerType    string `json:"triggerType"`  // "inbox_added" | "transfer_completed" | "handoff_received" | "clipboard_received"
+	CondDeviceID   string `json:"condDeviceId"` // optional
+	CondKind       string `json:"condKind"`     // optional
+	CondContains   string `json:"condContains"` // optional substring match
+	CondTag        string `json:"condTag"`      // optional tag match
+	ActionType     string `json:"actionType"`   // "add_tag" | "pin_inbox" | "move_to_subfolder" | "save_to_inbox" | "open_url"
+	ActionParam    string `json:"actionParam"`
+	CreatedAt      int64  `json:"createdAt"`
+	UpdatedAt      int64  `json:"updatedAt"`
+}
+
+// AutomationRun records a single execution (or confirmation request) of an AutomationRule.
+type AutomationRun struct {
+	ID          string `json:"id"`
+	RuleID      string `json:"ruleId"`
+	RuleName    string `json:"ruleName"`
+	TriggerType string `json:"triggerType"`
+	TargetID    string `json:"targetId"`
+	TargetRef   string `json:"targetRef"`
+	ActionType  string `json:"actionType"`
+	ActionParam string `json:"actionParam"`
+	Status      string `json:"status"` // "success" | "skipped" | "pending_confirm" | "rejected" | "failed"
+	Summary     string `json:"summary"`
+	ErrorMsg    string `json:"errorMsg,omitempty"`
+	CreatedAt   int64  `json:"createdAt"`
+}
+
 // Store wraps SQLite persistence with WAL mode and strict foreign keys.
 type Store struct {
 	db *sql.DB
@@ -401,6 +435,43 @@ CREATE VIRTUAL TABLE IF NOT EXISTS universal_fts USING fts5(
 	device_name,
 	tokenize='unicode61 remove_diacritics 2'
 );`,
+		},
+		{
+			version: 5,
+			sql: `
+CREATE TABLE IF NOT EXISTS automation_rules (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	description TEXT NOT NULL DEFAULT '',
+	enabled INTEGER NOT NULL DEFAULT 0,
+	require_confirm INTEGER NOT NULL DEFAULT 0,
+	trigger_type TEXT NOT NULL,
+	cond_device_id TEXT NOT NULL DEFAULT '',
+	cond_kind TEXT NOT NULL DEFAULT '',
+	cond_contains TEXT NOT NULL DEFAULT '',
+	cond_tag TEXT NOT NULL DEFAULT '',
+	action_type TEXT NOT NULL,
+	action_param TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS automation_runs (
+	id TEXT PRIMARY KEY,
+	rule_id TEXT NOT NULL,
+	rule_name TEXT NOT NULL,
+	trigger_type TEXT NOT NULL,
+	target_id TEXT NOT NULL DEFAULT '',
+	target_ref TEXT NOT NULL DEFAULT '',
+	action_type TEXT NOT NULL,
+	action_param TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL,
+	summary TEXT NOT NULL DEFAULT '',
+	error_msg TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_automation_runs_created ON automation_runs(created_at DESC);`,
 		},
 	}
 
@@ -1524,4 +1595,151 @@ func firstLineText(s, fallback string) string {
 		}
 	}
 	return fallback
+}
+
+// UpsertAutomationRule creates or updates a Trigger -> Condition -> Action rule.
+func (s *Store) UpsertAutomationRule(r AutomationRule) error {
+	_, err := s.db.Exec(`
+INSERT INTO automation_rules(
+	id, name, description, enabled, require_confirm, trigger_type,
+	cond_device_id, cond_kind, cond_contains, cond_tag,
+	action_type, action_param, created_at, updated_at
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+	name = excluded.name,
+	description = excluded.description,
+	enabled = excluded.enabled,
+	require_confirm = excluded.require_confirm,
+	trigger_type = excluded.trigger_type,
+	cond_device_id = excluded.cond_device_id,
+	cond_kind = excluded.cond_kind,
+	cond_contains = excluded.cond_contains,
+	cond_tag = excluded.cond_tag,
+	action_type = excluded.action_type,
+	action_param = excluded.action_param,
+	updated_at = excluded.updated_at`,
+		r.ID, r.Name, r.Description, boolToInt(r.Enabled), boolToInt(r.RequireConfirm), r.TriggerType,
+		r.CondDeviceID, r.CondKind, r.CondContains, r.CondTag, r.ActionType, r.ActionParam, r.CreatedAt, r.UpdatedAt,
+	)
+	return err
+}
+
+// ListAutomationRules lists all saved rules ordered by creation time.
+func (s *Store) ListAutomationRules() ([]AutomationRule, error) {
+	rows, err := s.db.Query(`
+SELECT id, name, description, enabled, require_confirm, trigger_type,
+	cond_device_id, cond_kind, cond_contains, cond_tag,
+	action_type, action_param, created_at, updated_at
+FROM automation_rules ORDER BY created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []AutomationRule
+	for rows.Next() {
+		var r AutomationRule
+		var en, req int
+		if err := rows.Scan(
+			&r.ID, &r.Name, &r.Description, &en, &req, &r.TriggerType,
+			&r.CondDeviceID, &r.CondKind, &r.CondContains, &r.CondTag,
+			&r.ActionType, &r.ActionParam, &r.CreatedAt, &r.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		r.Enabled = en != 0
+		r.RequireConfirm = req != 0
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ToggleAutomationRule enables or disables a rule.
+func (s *Store) ToggleAutomationRule(id string, enabled bool) error {
+	_, err := s.db.Exec(`UPDATE automation_rules SET enabled = ?, updated_at = ? WHERE id = ?`, boolToInt(enabled), time.Now().UnixMilli(), id)
+	return err
+}
+
+// DeleteAutomationRule deletes a rule by ID.
+func (s *Store) DeleteAutomationRule(id string) error {
+	_, err := s.db.Exec(`DELETE FROM automation_rules WHERE id = ?`, id)
+	return err
+}
+
+// RecordAutomationRun stores an execution record and trims to the latest 300 entries.
+func (s *Store) RecordAutomationRun(run AutomationRun) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`
+INSERT INTO automation_runs(
+	id, rule_id, rule_name, trigger_type, target_id, target_ref,
+	action_type, action_param, status, summary, error_msg, created_at
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		run.ID, run.RuleID, run.RuleName, run.TriggerType, run.TargetID, run.TargetRef,
+		run.ActionType, run.ActionParam, run.Status, run.Summary, run.ErrorMsg, run.CreatedAt,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM automation_runs WHERE id NOT IN (SELECT id FROM automation_runs ORDER BY created_at DESC LIMIT 300)`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// GetAutomationRun fetches a single run record by ID.
+func (s *Store) GetAutomationRun(id string) (*AutomationRun, error) {
+	row := s.db.QueryRow(`
+SELECT id, rule_id, rule_name, trigger_type, target_id, target_ref,
+	action_type, action_param, status, summary, error_msg, created_at
+FROM automation_runs WHERE id = ?`, id)
+	var r AutomationRun
+	err := row.Scan(
+		&r.ID, &r.RuleID, &r.RuleName, &r.TriggerType, &r.TargetID, &r.TargetRef,
+		&r.ActionType, &r.ActionParam, &r.Status, &r.Summary, &r.ErrorMsg, &r.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+// UpdateAutomationRunStatus updates status, summary, and error message on an existing run.
+func (s *Store) UpdateAutomationRunStatus(id, status, summary, errMsg string) error {
+	_, err := s.db.Exec(`UPDATE automation_runs SET status = ?, summary = ?, error_msg = ? WHERE id = ?`, status, summary, errMsg, id)
+	return err
+}
+
+// ListAutomationRuns returns recent automation execution records newest-first.
+func (s *Store) ListAutomationRuns(limit int) ([]AutomationRun, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.db.Query(`
+SELECT id, rule_id, rule_name, trigger_type, target_id, target_ref,
+	action_type, action_param, status, summary, error_msg, created_at
+FROM automation_runs ORDER BY created_at DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []AutomationRun
+	for rows.Next() {
+		var r AutomationRun
+		if err := rows.Scan(
+			&r.ID, &r.RuleID, &r.RuleName, &r.TriggerType, &r.TargetID, &r.TargetRef,
+			&r.ActionType, &r.ActionParam, &r.Status, &r.Summary, &r.ErrorMsg, &r.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }

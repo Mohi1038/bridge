@@ -395,6 +395,28 @@ func TestEngineBroadcastClipboardAuditAndPendingApproval(t *testing.T) {
 	if analysis, err := rx.AnalyzeInboxItem(urlInbox[0].ID); err != nil || len(analysis.URLs) == 0 {
 		t.Fatalf("expected AnalyzeInboxItem to extract URL entity, got %+v err=%v", analysis, err)
 	}
+
+	// Verify Bridge Automation E2E rule execution (seeded templates + custom auto-tag on incoming handoff -> Inbox).
+	tpls, err := rx.ListAutomationRules()
+	if err != nil || len(tpls) < 4 {
+		t.Fatalf("expected default automation templates seeded, got %d err=%v", len(tpls), err)
+	}
+	// Enable template "tpl-pin-links" or custom rule that auto-saves incoming Handoff to Inbox.
+	if _, err := rx.SaveAutomationRule(storage.AutomationRule{
+		Name:        "Save all received Handoffs",
+		Enabled:     true,
+		TriggerType: "handoff_received",
+		ActionType:  "save_to_inbox",
+	}); err != nil {
+		t.Fatalf("SaveAutomationRule: %v", err)
+	}
+	if _, err := tx.SendHandoff(ctx, rx.Identity().DeviceID, "context", "Automated Context", "https://bridge.local/auto", "Selected text", "Auto note", "", []string{"auto"}); err != nil {
+		t.Fatalf("SendHandoff automation test: %v", err)
+	}
+	autoRuns, err := rx.ListAutomationRuns(10)
+	if err != nil || len(autoRuns) == 0 || autoRuns[0].Status != "success" {
+		t.Fatalf("expected automation run success on handoff_received, got %+v err=%v", autoRuns, err)
+	}
 }
 
 func TestEngineRestartRecoveryAndPortRebind(t *testing.T) {
