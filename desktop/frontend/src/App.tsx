@@ -48,6 +48,7 @@ import type {
   InboxViewMode,
   LocalIdentityInfo,
   PendingSession,
+  RelayStatus,
   SearchResult,
   Settings,
   TransferRecord,
@@ -66,6 +67,8 @@ const DEFAULT_SETTINGS: Settings = {
   quietMode: false,
   launchAtStartup: false,
   excludedClipboardApps: ['1Password', 'Bitwarden', 'Keychain Access', 'KeePassXC'],
+  remoteRelayEnabled: false,
+  relayServerUrl: '',
 };
 
 function DeviceIcon({ os }: { os: string }) {
@@ -97,6 +100,7 @@ export function App() {
   const [handoffs, setHandoffs] = useState<HandoffPackage[]>([]);
   const [automationRules, setAutomationRules] = useState<AutomationRule[]>([]);
   const [automationRuns, setAutomationRuns] = useState<AutomationRun[]>([]);
+  const [relayStatus, setRelayStatus] = useState<RelayStatus | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
 
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
@@ -170,7 +174,7 @@ export function App() {
   const refreshAll = useCallback(async () => {
     if (!isWailsRuntime()) return;
     try {
-      const [id, cfg, trusted, peers, pending, trs, clipHist, paused, filteredInbox, homeInbox, hList, rulesList, runsList] = await Promise.all([
+      const [id, cfg, trusted, peers, pending, trs, clipHist, paused, filteredInbox, homeInbox, hList, rulesList, runsList, relStat] = await Promise.all([
         bridgeApi.getIdentity(),
         bridgeApi.getSettings(),
         bridgeApi.listTrustedDevices(false),
@@ -190,6 +194,7 @@ export function App() {
         bridgeApi.listHandoffs('all', 100),
         bridgeApi.listAutomationRules(),
         bridgeApi.listAutomationRuns(50),
+        bridgeApi.getRelayStatus(),
       ]);
       setIdentity(id);
       setSettings(cfg);
@@ -204,6 +209,7 @@ export function App() {
       setHandoffs(hList ?? []);
       setAutomationRules(rulesList ?? []);
       setAutomationRuns(runsList ?? []);
+      setRelayStatus(relStat);
 
       if (!selectedDeviceId && trusted && trusted.length > 0) {
         setSelectedDeviceId(trusted[0].deviceId);
@@ -563,7 +569,9 @@ export function App() {
           <div className="px-3 text-[11px] text-[var(--text-secondary)]">
             <div className="flex items-center gap-1.5">
               <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-success)]" aria-hidden="true" />
-              <span>TLS 1.3 · Local-first</span>
+              <span>
+                TLS 1.3 · {relayStatus?.enabled && relayStatus?.connected ? 'LAN + Encrypted Relay' : 'Local-first'}
+              </span>
             </div>
             {identity && (
               <div className="mono tabular-nums mt-1 truncate text-[10px] opacity-80">
@@ -711,7 +719,12 @@ export function App() {
                                 }`}
                                 aria-hidden="true"
                               />
-                              <span>{isOnline ? 'Online' : 'Offline'} · {osDisplay(dev.os)}</span>
+                              <span>
+                                {isOnline
+                                  ? `Online (${live?.transport === 'relay' ? 'Encrypted Relay' : live?.transport === 'vpn' ? 'VPN' : 'LAN'})`
+                                  : 'Offline'}{' '}
+                                · {osDisplay(dev.os)}
+                              </span>
                             </span>
                             <span className="text-[11px]">{selected ? 'Selected' : 'Select'}</span>
                           </div>
@@ -1437,6 +1450,7 @@ export function App() {
         onClose={() => setSettingsOpen(false)}
         settings={settings}
         identity={identity}
+        relayStatus={relayStatus}
         theme={theme}
         onThemeChange={setTheme}
         onSaved={(next) => {

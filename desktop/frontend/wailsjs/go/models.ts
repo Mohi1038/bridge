@@ -99,6 +99,7 @@ export namespace discovery {
 	    addresses: string[];
 	    port: number;
 	    source: string;
+	    transport?: string;
 	    online: boolean;
 	    lastSeenAt: number;
 	    latencyMs?: number;
@@ -118,6 +119,7 @@ export namespace discovery {
 	        this.addresses = source["addresses"];
 	        this.port = source["port"];
 	        this.source = source["source"];
+	        this.transport = source["transport"];
 	        this.online = source["online"];
 	        this.lastSeenAt = source["lastSeenAt"];
 	        this.latencyMs = source["latencyMs"];
@@ -253,6 +255,31 @@ export namespace pairing {
 	        this.endpoints = source["endpoints"];
 	        this.nonce = source["nonce"];
 	        this.expiresAt = source["expiresAt"];
+	    }
+	}
+
+}
+
+export namespace relay {
+	
+	export class Status {
+	    enabled: boolean;
+	    relayUrl: string;
+	    connected: boolean;
+	    lastError?: string;
+	    connectedAt?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Status(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.relayUrl = source["relayUrl"];
+	        this.connected = source["connected"];
+	        this.lastError = source["lastError"];
+	        this.connectedAt = source["connectedAt"];
 	    }
 	}
 
@@ -550,6 +577,8 @@ export namespace storage {
 	    quietMode: boolean;
 	    launchAtStartup: boolean;
 	    excludedClipboardApps: string[];
+	    remoteRelayEnabled: boolean;
+	    relayServerUrl: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -566,6 +595,8 @@ export namespace storage {
 	        this.quietMode = source["quietMode"];
 	        this.launchAtStartup = source["launchAtStartup"];
 	        this.excludedClipboardApps = source["excludedClipboardApps"];
+	        this.remoteRelayEnabled = source["remoteRelayEnabled"];
+	        this.relayServerUrl = source["relayServerUrl"];
 	    }
 	}
 	export class TransferItem {

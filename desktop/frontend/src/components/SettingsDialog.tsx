@@ -2,13 +2,14 @@ import { useEffect, useId, useState } from 'react';
 import { FolderOpen, Shield, X } from 'lucide-react';
 import { bridgeApi, isWailsRuntime } from '../lib/bridgeApi';
 import { formatRelativeTime } from '../lib/format';
-import type { AuditLogEntry, ConflictPolicy, LocalIdentityInfo, Settings } from '../types';
+import type { AuditLogEntry, ConflictPolicy, LocalIdentityInfo, RelayStatus, Settings } from '../types';
 
 interface SettingsDialogProps {
   open: boolean;
   onClose: () => void;
   settings: Settings;
   identity: LocalIdentityInfo | null;
+  relayStatus?: RelayStatus | null;
   theme: 'dark' | 'light';
   onThemeChange: (t: 'dark' | 'light') => void;
   onSaved: (next: Settings) => void;
@@ -19,6 +20,7 @@ export function SettingsDialog({
   onClose,
   settings,
   identity,
+  relayStatus,
   theme,
   onThemeChange,
   onSaved,
@@ -307,6 +309,50 @@ export function SettingsDialog({
               onChange={(e) => setExcludedText(e.target.value)}
               className="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
             />
+          </div>
+
+          <div className="space-y-2.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="font-medium text-[var(--text-primary)]">
+                  Remote Connectivity (Optional Zero-Knowledge Relay)
+                </div>
+                <div className="text-[11px] text-[var(--text-secondary)]">
+                  Tunnels end-to-end TLS 1.3 mTLS ciphertext when direct LAN or VPN is unreachable
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={Boolean(form.remoteRelayEnabled)}
+                onChange={(e) => setForm({ ...form, remoteRelayEnabled: e.target.checked })}
+              />
+            </div>
+            {form.remoteRelayEnabled && (
+              <div className="space-y-1.5 pt-1">
+                <input
+                  type="url"
+                  value={form.relayServerUrl ?? ''}
+                  onChange={(e) => setForm({ ...form, relayServerUrl: e.target.value })}
+                  placeholder="https://relay.yourdomain.com:8443"
+                  aria-label="Zero-Knowledge Relay Server URL"
+                  className="mono w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]"
+                />
+                {relayStatus && (
+                  <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+                    <span
+                      className={`inline-block h-1.5 w-1.5 rounded-full ${
+                        relayStatus.connected ? 'bg-[var(--accent-success)]' : 'bg-[var(--accent-warning)]'
+                      }`}
+                    />
+                    <span>
+                      {relayStatus.connected
+                        ? 'Connected to zero-knowledge relay'
+                        : relayStatus.lastError || 'Connecting to relay…'}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {identity && (

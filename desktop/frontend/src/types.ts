@@ -31,6 +31,8 @@ export interface Settings {
   quietMode: boolean;
   launchAtStartup: boolean;
   excludedClipboardApps: string[];
+  remoteRelayEnabled?: boolean;
+  relayServerUrl?: string;
 }
 
 export interface TrustedDevice {
@@ -59,6 +61,7 @@ export interface DiscoveredPeer {
   addresses: string[];
   port: number;
   source: string;
+  transport?: 'lan' | 'vpn' | 'relay' | string;
   online: boolean;
   lastSeenAt: number;
   latencyMs?: number;
@@ -279,4 +282,12 @@ export interface AutomationRun {
   summary: string;
   errorMsg?: string;
   createdAt: number;
+}
+
+export interface RelayStatus {
+  enabled: boolean;
+  relayUrl: string;
+  connected: boolean;
+  lastError?: string;
+  connectedAt?: number;
 }

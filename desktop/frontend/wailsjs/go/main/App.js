@@ -50,6 +50,10 @@ export function GetIdentity() {
   return window['go']['main']['App']['GetIdentity']();
 }
 
+export function GetRelayStatus() {
+  return window['go']['main']['App']['GetRelayStatus']();
+}
+
 export function GetSettings() {
   return window['go']['main']['App']['GetSettings']();
 }

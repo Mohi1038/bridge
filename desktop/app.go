@@ -203,6 +203,13 @@ func (a *App) RespondAutomationRun(runID string, approve bool) (*bridge.Automati
 	return a.engine.RespondAutomationRun(runID, approve)
 }
 
+func (a *App) GetRelayStatus() (bridge.RelayStatus, error) {
+	if a.engine == nil {
+		return bridge.RelayStatus{}, fmt.Errorf("engine not initialized")
+	}
+	return a.engine.GetRelayStatus(), nil
+}
+
 func (a *App) OpenSafeURL(rawURL string) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {

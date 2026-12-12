@@ -13,6 +13,7 @@ import type {
   PairResponse,
   PendingSession,
   QRResult,
+  RelayStatus,
   SearchQuery,
   SearchResult,
   Settings,
@@ -109,6 +110,7 @@ export const bridgeApi = {
   deleteAutomationRule: (id: string) => invoke<void>('DeleteAutomationRule', id),
   listAutomationRuns: (limit = 50) => invoke<AutomationRun[]>('ListAutomationRuns', limit),
   respondAutomationRun: (runID: string, approve: boolean) => invoke<AutomationRun | null>('RespondAutomationRun', runID, approve),
+  getRelayStatus: () => invoke<RelayStatus>('GetRelayStatus'),
   openSafeURL: (rawUrl: string) => invoke<void>('OpenSafeURL', rawUrl),
   openTransferLocation: (targetPath: string) => invoke<void>('OpenTransferLocation', targetPath),
 };

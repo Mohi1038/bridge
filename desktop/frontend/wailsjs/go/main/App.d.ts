@@ -3,6 +3,7 @@
 import {intel} from '../models';
 import {storage} from '../models';
 import {bridge} from '../models';
+import {relay} from '../models';
 import {discovery} from '../models';
 import {pairing} from '../models';
 
@@ -29,6 +30,8 @@ export function FindRelatedInboxItems(arg1:string,arg2:number):Promise<Array<sto
 export function GenerateQR():Promise<bridge.QRResult>;
 
 export function GetIdentity():Promise<bridge.LocalIdentityInfo>;
+
+export function GetRelayStatus():Promise<relay.Status>;
 
 export function GetSettings():Promise<storage.Settings>;
 
