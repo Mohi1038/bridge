@@ -1,14 +1,21 @@
 package dev.bridge.app.transfer
 
 import android.content.ContentResolver
+import android.content.ContentValues
+import android.content.Context
 import android.net.Uri
+import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import dev.bridge.app.crypto.BridgeIdentity
 import dev.bridge.app.data.BridgeRepository
 import dev.bridge.app.data.ClipboardItem
 import dev.bridge.app.data.HandoffPackageRecord
 import dev.bridge.app.data.QrPairingPayload
+import dev.bridge.app.data.RemoteEntryRecord
+import dev.bridge.app.data.RemoteFolderListingRecord
+import dev.bridge.app.data.RemoteFolderRootRecord
 import dev.bridge.app.data.TransferItemState
 import dev.bridge.app.data.TransferRecord
 import dev.bridge.app.data.TrustedDevice
@@ -19,6 +26,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -637,6 +645,164 @@ class BridgeClient(
         repo.upsertHandoff(pkg)
         repo.recordAuditLog("handoff_sent", peer.deviceId, "Sent handoff \"${pkg.title}\" to ${peer.name}", "info")
         return pkg
+    }
+
+    fun browsePeerRoots(peer: TrustedDevice): List<RemoteFolderRootRecord> {
+        val client = tlsClient(peer.deviceId, null)
+        val req = Request.Builder().url("${peerBaseUrl(peer)}/v1/browse/roots").get().build()
+        client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) error("Browse roots failed (${r.code}): ${r.body?.string()}")
+            val obj = JSONObject(r.body?.string().orEmpty())
+            val arr = obj.optJSONArray("roots") ?: JSONArray()
+            val out = mutableListOf<RemoteFolderRootRecord>()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                out.add(
+                    RemoteFolderRootRecord(
+                        id = item.optString("id"),
+                        name = item.optString("name"),
+                        readOnly = item.optBoolean("readOnly", true),
+                    )
+                )
+            }
+            return out
+        }
+    }
+
+    fun browsePeerFolder(peer: TrustedDevice, folderId: String, subPath: String = ""): RemoteFolderListingRecord {
+        val client = tlsClient(peer.deviceId, null)
+        val encId = URLEncoder.encode(folderId, "UTF-8")
+        val encSub = URLEncoder.encode(subPath, "UTF-8")
+        val req = Request.Builder()
+            .url("${peerBaseUrl(peer)}/v1/browse/$encId/list?subPath=$encSub")
+            .get()
+            .build()
+        client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) error("Browse folder failed (${r.code}): ${r.body?.string()}")
+            val obj = JSONObject(r.body?.string().orEmpty())
+            val arr = obj.optJSONArray("entries") ?: JSONArray()
+            val entries = mutableListOf<RemoteEntryRecord>()
+            for (i in 0 until arr.length()) {
+                val e = arr.optJSONObject(i) ?: continue
+                entries.add(
+                    RemoteEntryRecord(
+                        name = e.optString("name"),
+                        relPath = e.optString("relPath"),
+                        isDir = e.optBoolean("isDir", false),
+                        sizeBytes = e.optLong("sizeBytes", 0L),
+                        modifiedAt = e.optLong("modifiedAt", 0L),
+                    )
+                )
+            }
+            return RemoteFolderListingRecord(
+                folderId = obj.optString("folderId", folderId),
+                folderName = obj.optString("folderName", "Shared Folder"),
+                subPath = obj.optString("subPath", subPath),
+                entries = entries,
+            )
+        }
+    }
+
+    fun pullPeerFile(context: Context, peer: TrustedDevice, folderId: String, relPath: String): String {
+        val cleanName = relPath.substringAfterLast('/').trim().ifBlank { "pulled-file" }
+        val encId = URLEncoder.encode(folderId, "UTF-8")
+        val encRel = URLEncoder.encode(relPath, "UTF-8")
+        val client = tlsClient(peer.deviceId, null).newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .build()
+        val req = Request.Builder()
+            .url("${peerBaseUrl(peer)}/v1/browse/$encId/pull?relPath=$encRel")
+            .get()
+            .build()
+
+        client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) error("Pull failed (${r.code}): ${r.body?.string()}")
+            val expectedSha = r.header("X-Bridge-SHA256").orEmpty().trim().lowercase()
+            val bodyStream = r.body?.byteStream() ?: error("Empty response stream")
+            val stageFile = File(repo.stagingDir, "pull-${UUID.randomUUID()}.bridgepart")
+            val md = MessageDigest.getInstance("SHA-256")
+            var totalBytes = 0L
+
+            try {
+                stageFile.outputStream().use { out ->
+                    val buf = ByteArray(256 * 1024)
+                    while (true) {
+                        val n = bodyStream.read(buf)
+                        if (n <= 0) break
+                        md.update(buf, 0, n)
+                        out.write(buf, 0, n)
+                        totalBytes += n
+                    }
+                }
+                val actualSha = md.digest().joinToString("") { "%02x".format(it) }
+                if (expectedSha.isNotEmpty() && !actualSha.equals(expectedSha, ignoreCase = true)) {
+                    error("SHA-256 verification failed on pulled file")
+                }
+
+                val savedRef = savePulledToDownloads(context, stageFile, cleanName)
+                val tr = TransferRecord(
+                    id = "pull-${UUID.randomUUID()}",
+                    direction = "receive",
+                    kind = "file",
+                    peerDeviceId = peer.deviceId,
+                    peerName = peer.name,
+                    peerAddr = "${peer.lastIp}:${peer.port}",
+                    status = "completed",
+                    totalBytes = totalBytes,
+                    transferredBytes = totalBytes,
+                    totalFiles = 1,
+                    items = listOf(
+                        TransferItemState(
+                            itemIndex = 0,
+                            relPath = cleanName,
+                            sizeBytes = totalBytes,
+                            sha256Expected = actualSha,
+                            chunkSize = CHUNK_SIZE.toLong(),
+                            totalChunks = 1,
+                            finalPath = savedRef,
+                            status = "completed",
+                        )
+                    ),
+                )
+                repo.upsertTransfer(tr)
+                repo.ingestTransferToInbox(tr)
+                repo.recordAuditLog("remote_file_pulled", peer.deviceId, "Pulled \"$cleanName\" from ${peer.name}", "info")
+                return savedRef
+            } finally {
+                stageFile.delete()
+            }
+        }
+    }
+
+    private fun savePulledToDownloads(context: Context, stageFile: File, fileName: String): String {
+        val resolver = context.contentResolver
+        val displayName = "${fileName.substringBeforeLast('.', fileName)}-${System.currentTimeMillis() % 10000}" +
+            fileName.substringAfterLast('.', "").let { if (it.isNotEmpty() && fileName.contains('.')) ".$it" else "" }
+        val targetName = run {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.RELATIVE_PATH, "Download/Bridge")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: resolver.insert(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    values.apply { put(MediaStore.Downloads.DISPLAY_NAME, displayName) }
+                )
+            if (uri != null) {
+                resolver.openOutputStream(uri)?.use { out ->
+                    stageFile.inputStream().use { inp -> inp.copyTo(out) }
+                }
+                val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                resolver.update(uri, done, null, null)
+                return uri.toString()
+            }
+            displayName
+        }
+        val fallbackDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Bridge").apply { mkdirs() }
+        val dst = File(fallbackDir, targetName)
+        stageFile.copyTo(dst, overwrite = true)
+        return dst.absolutePath
     }
 
     private fun waitForApproval(client: OkHttpClient, baseUrl: String, transferId: String) {

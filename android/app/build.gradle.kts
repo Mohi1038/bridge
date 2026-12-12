@@ -12,8 +12,8 @@ android {
         applicationId = "dev.bridge.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
 
         // Physical Android phones and Apple Silicon emulators are ARM; dropping x86 builds
         // of the bundled OCR native library saves ~23 MB per APK.

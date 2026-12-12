@@ -2,6 +2,13 @@
   "$schema": "https://wails.io/schemas/config.v2.json",
   "name": "Bridge",
   "outputfilename": "Bridge",
+  "info": {
+    "companyName": "Bridge Project",
+    "productName": "Bridge",
+    "productVersion": "0.2.0",
+    "copyright": "Copyright (c) Bridge Project",
+    "comments": "Local-first, privacy-focused device connectivity."
+  },
   "frontend:install": "npm install",
   "frontend:build": "npm run build",
   "frontend:dev:watcher": "npm run dev",

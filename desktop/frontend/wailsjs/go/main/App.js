@@ -6,8 +6,20 @@ export function AnalyzeInboxItem(arg1) {
   return window['go']['main']['App']['AnalyzeInboxItem'](arg1);
 }
 
+export function BrowsePeerFolder(arg1, arg2, arg3) {
+  return window['go']['main']['App']['BrowsePeerFolder'](arg1, arg2, arg3);
+}
+
+export function BrowsePeerRoots(arg1) {
+  return window['go']['main']['App']['BrowsePeerRoots'](arg1);
+}
+
 export function CancelTransfer(arg1) {
   return window['go']['main']['App']['CancelTransfer'](arg1);
+}
+
+export function ChooseAndApproveFolder(arg1) {
+  return window['go']['main']['App']['ChooseAndApproveFolder'](arg1);
 }
 
 export function ChooseDownloadDir() {
@@ -20,6 +32,10 @@ export function ConfirmPendingPairing(arg1) {
 
 export function CreateInboxNote(arg1, arg2, arg3) {
   return window['go']['main']['App']['CreateInboxNote'](arg1, arg2, arg3);
+}
+
+export function CreateShareLink(arg1) {
+  return window['go']['main']['App']['CreateShareLink'](arg1);
 }
 
 export function DeleteAutomationRule(arg1) {
@@ -46,6 +62,10 @@ export function GenerateQR() {
   return window['go']['main']['App']['GenerateQR']();
 }
 
+export function GetExtensionConfig() {
+  return window['go']['main']['App']['GetExtensionConfig']();
+}
+
 export function GetIdentity() {
   return window['go']['main']['App']['GetIdentity']();
 }
@@ -60,6 +80,10 @@ export function GetSettings() {
 
 export function IsClipboardPaused() {
   return window['go']['main']['App']['IsClipboardPaused']();
+}
+
+export function ListApprovedFolders() {
+  return window['go']['main']['App']['ListApprovedFolders']();
 }
 
 export function ListAuditLogs(arg1) {
@@ -94,6 +118,10 @@ export function ListPendingPairings() {
   return window['go']['main']['App']['ListPendingPairings']();
 }
 
+export function ListShareLinks() {
+  return window['go']['main']['App']['ListShareLinks']();
+}
+
 export function ListTransfers(arg1, arg2) {
   return window['go']['main']['App']['ListTransfers'](arg1, arg2);
 }
@@ -126,8 +154,16 @@ export function PauseTransfer(arg1) {
   return window['go']['main']['App']['PauseTransfer'](arg1);
 }
 
+export function PickShareFiles() {
+  return window['go']['main']['App']['PickShareFiles']();
+}
+
 export function ProbeEndpoint(arg1) {
   return window['go']['main']['App']['ProbeEndpoint'](arg1);
+}
+
+export function PullPeerFile(arg1, arg2, arg3) {
+  return window['go']['main']['App']['PullPeerFile'](arg1, arg2, arg3);
 }
 
 export function PushClipboard(arg1, arg2) {
@@ -144,6 +180,10 @@ export function ReindexUniversalSearch() {
 
 export function RejectPendingPairing(arg1) {
   return window['go']['main']['App']['RejectPendingPairing'](arg1);
+}
+
+export function RemoveApprovedFolder(arg1) {
+  return window['go']['main']['App']['RemoveApprovedFolder'](arg1);
 }
 
 export function RespondAutomationRun(arg1, arg2) {
@@ -164,6 +204,14 @@ export function ResumeTransfer(arg1) {
 
 export function RevokeDevice(arg1) {
   return window['go']['main']['App']['RevokeDevice'](arg1);
+}
+
+export function RevokeShareLink(arg1) {
+  return window['go']['main']['App']['RevokeShareLink'](arg1);
+}
+
+export function RotateExtensionToken() {
+  return window['go']['main']['App']['RotateExtensionToken']();
 }
 
 export function SaveAutomationRule(arg1) {

@@ -23,6 +23,7 @@ var icon []byte
 
 func main() {
 	app := NewApp()
+	startSystemTray(app)
 
 	appMenu := menu.NewMenu()
 	bridgeSub := appMenu.AddSubmenu("Bridge")
@@ -95,6 +96,7 @@ func main() {
 			WindowIsTranslucent: false,
 		},
 	})
+	stopSystemTray()
 	if err != nil {
 		log.Fatal(err)
 	}

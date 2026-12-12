@@ -74,6 +74,7 @@ data class AppSettings(
     val conflictPolicy: String = "rename",
     val autoAcceptTrusted: Boolean = false,
     val clipboardSync: Boolean = false,
+    val quietMode: Boolean = false,
     val remoteRelayEnabled: Boolean = false,
     val relayServerUrl: String = "",
 )
@@ -176,4 +177,25 @@ data class AutomationRunRecord(
     val status: String, // "success" | "pending_confirm" | "rejected" | "failed"
     val summary: String = "",
     val createdAt: Long = System.currentTimeMillis(),
+)
+
+data class RemoteFolderRootRecord(
+    val id: String,
+    val name: String,
+    val readOnly: Boolean = true,
+)
+
+data class RemoteEntryRecord(
+    val name: String,
+    val relPath: String,
+    val isDir: Boolean,
+    val sizeBytes: Long,
+    val modifiedAt: Long = 0L,
+)
+
+data class RemoteFolderListingRecord(
+    val folderId: String,
+    val folderName: String,
+    val subPath: String,
+    val entries: List<RemoteEntryRecord>,
 )

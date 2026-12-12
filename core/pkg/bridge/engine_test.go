@@ -643,3 +643,96 @@ func TestRemoteEncryptedRelayCrossNetworkFileAndHandoff(t *testing.T) {
 		t.Fatalf("expected relayed handoff on HomeMac, got %+v", macHandoffs)
 	}
 }
+
+func TestRemoteApprovedFolderBrowseAndPullOverMTLS(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	macShareRoot := t.TempDir()
+	phoneDownloads := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(macShareRoot, "specs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	expectedData := []byte("Bridge Approved Remote Folder Pull Payload")
+	if err := os.WriteFile(filepath.Join(macShareRoot, "specs", "roadmap.md"), expectedData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mac, err := NewEngine(Config{
+		DataDir:     t.TempDir(),
+		DownloadDir: t.TempDir(),
+		DeviceName:  "MacBook Host",
+		OSName:      "darwin",
+		ListenAddr:  "127.0.0.1:0",
+		DisableMDNS: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mac.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer mac.Stop(context.Background())
+
+	phone, err := NewEngine(Config{
+		DataDir:     t.TempDir(),
+		DownloadDir: phoneDownloads,
+		DeviceName:  "Android Peer",
+		OSName:      "android",
+		ListenAddr:  "127.0.0.1:0",
+		DisableMDNS: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := phone.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer phone.Stop(context.Background())
+
+	qr, err := mac.GenerateQR()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := phone.PairByQR(ctx, qr.URI); err != nil {
+		t.Fatalf("pair by QR: %v", err)
+	}
+
+	// Default: zero approved folders exposed.
+	roots0, err := phone.BrowsePeerRoots(ctx, mac.Identity().DeviceID)
+	if err != nil || len(roots0) != 0 {
+		t.Fatalf("expected 0 shared folders by default, got %+v err=%v", roots0, err)
+	}
+
+	approved, err := mac.AddApprovedFolder("Engineering Docs", macShareRoot, nil)
+	if err != nil {
+		t.Fatalf("AddApprovedFolder: %v", err)
+	}
+
+	roots, err := phone.BrowsePeerRoots(ctx, mac.Identity().DeviceID)
+	if err != nil || len(roots) != 1 || roots[0].Name != "Engineering Docs" {
+		t.Fatalf("unexpected remote roots: %+v err=%v", roots, err)
+	}
+
+	subListing, err := phone.BrowsePeerFolder(ctx, mac.Identity().DeviceID, approved.ID, "specs")
+	if err != nil || len(subListing.Entries) != 1 || subListing.Entries[0].RelPath != "specs/roadmap.md" {
+		t.Fatalf("unexpected sub-listing: %+v err=%v", subListing, err)
+	}
+
+	inboxItem, err := phone.PullPeerFile(ctx, mac.Identity().DeviceID, approved.ID, "specs/roadmap.md")
+	if err != nil {
+		t.Fatalf("PullPeerFile: %v", err)
+	}
+	pulledBytes, err := os.ReadFile(inboxItem.LocalPath)
+	if err != nil || !bytes.Equal(pulledBytes, expectedData) {
+		t.Fatalf("pulled file mismatch: err=%v got=%q", err, string(pulledBytes))
+	}
+
+	// Revoke folder and confirm peer can no longer pull.
+	if err := mac.RemoveApprovedFolder(approved.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := phone.PullPeerFile(ctx, mac.Identity().DeviceID, approved.ID, "specs/roadmap.md"); err == nil {
+		t.Fatal("expected pull after folder revocation to fail")
+	}
+}

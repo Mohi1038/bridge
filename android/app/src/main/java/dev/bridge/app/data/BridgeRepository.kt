@@ -87,6 +87,7 @@ class BridgeRepository(private val context: Context) {
                 put("conflictPolicy", next.conflictPolicy)
                 put("autoAcceptTrusted", next.autoAcceptTrusted)
                 put("clipboardSync", next.clipboardSync)
+                put("quietMode", next.quietMode)
                 put("remoteRelayEnabled", next.remoteRelayEnabled)
                 put("relayServerUrl", next.relayServerUrl)
             }
@@ -606,6 +607,7 @@ class BridgeRepository(private val context: Context) {
                 conflictPolicy = o.optString("conflictPolicy", "rename"),
                 autoAcceptTrusted = o.optBoolean("autoAcceptTrusted", false),
                 clipboardSync = o.optBoolean("clipboardSync", false),
+                quietMode = o.optBoolean("quietMode", false),
                 remoteRelayEnabled = o.optBoolean("remoteRelayEnabled", false),
                 relayServerUrl = o.optString("relayServerUrl", ""),
             )

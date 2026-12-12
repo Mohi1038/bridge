@@ -3,14 +3,21 @@ package dev.bridge.app.service
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.Manifest
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import dev.bridge.app.MainActivity
+import dev.bridge.app.R
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Keeps Bridge transfers and local discovery alive reliably in the background,
@@ -19,7 +26,9 @@ import androidx.core.app.NotificationCompat
 class BridgeTransferService : Service() {
     companion object {
         const val CHANNEL_ID = "bridge_transfer_channel"
+        const val ALERT_CHANNEL_ID = "bridge_alerts_channel"
         const val NOTIF_ID = 53317
+        private val alertSeq = AtomicInteger(54000)
 
         fun start(context: Context) {
             val intent = Intent(context, BridgeTransferService::class.java)
@@ -28,6 +37,37 @@ class BridgeTransferService : Service() {
             } else {
                 context.startService(intent)
             }
+        }
+
+        fun notifyAlert(context: Context, title: String, message: String) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                nm.createNotificationChannel(
+                    NotificationChannel(ALERT_CHANNEL_ID, "Bridge Transfers & Handoffs", NotificationManager.IMPORTANCE_DEFAULT)
+                )
+            }
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            val pi = PendingIntent.getActivity(
+                context,
+                53320,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val notif = NotificationCompat.Builder(context, ALERT_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_qs_bridge)
+                .setContentTitle(title)
+                .setContentText(message)
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .build()
+            nm.notify(alertSeq.incrementAndGet(), notif)
         }
     }
 
@@ -83,7 +123,7 @@ class BridgeTransferService : Service() {
         NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Bridge")
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+            .setSmallIcon(R.drawable.ic_qs_bridge)
             .setOngoing(true)
             .build()
 }

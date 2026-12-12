@@ -21,14 +21,15 @@
 
 ## Downloads
 
-Prebuilt binaries are published on the [**Releases**](https://github.com/Mohi1038/bridge/releases/latest) page:
+The `v0.2.0` tag workflow publishes these assets to the [**Releases**](https://github.com/Mohi1038/bridge/releases/latest) page:
 
 | Platform | Artifact | Notes |
 | :--- | :--- | :--- |
-| **macOS** (Apple Silicon) | `Bridge-v0.1.0-macos-arm64.zip` | Native Wails + Go app bundle |
-| **Windows** (x64) | `Bridge-v0.1.0-windows-amd64.exe` | Native WebView2 executable |
-| **Android** (API 29+) | `Bridge-v0.1.0-android.apk` | Jetpack Compose + Foreground Service |
-| **Linux** (x64) | Built via CI / from source | GTK3 + WebKit2GTK (`webkit2_41`) |
+| **macOS** (Universal) | `Bridge-v0.2.0-macos-universal.zip` | Native Wails + Go app bundle |
+| **Windows** (x64) | `Bridge-v0.2.0-windows-amd64.exe` | Native WebView2 executable |
+| **Android** (API 29+) | `Bridge-v0.2.0-android.apk` | Debug-signed sideload build; Jetpack Compose + Quick Tile |
+| **Browser Extension** (MV3) | `Bridge-v0.2.0-browser-extension.zip` | Chrome / Brave / Edge 1-click Handoff |
+| **Linux** (x64) | `Bridge-v0.2.0-linux-amd64.tar.gz` | Wails GUI + GTK3 |
 | **Headless / Docker** | `ghcr.io/mohi1038/bridge:latest` | Published to GitHub Packages |
 
 ---
@@ -39,7 +40,9 @@ Prebuilt binaries are published on the [**Releases**](https://github.com/Mohi103
 | :--- | :--- |
 | **Bridge Inbox** | Unified cross-device timeline for files, links, notes, code snippets, and Android Share Sheet captures (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`) with tags, pinning, archiving, and trash recovery. |
 | **Scan to Desktop** | Android document scanner (edge detection, perspective correction, multi-page PDF) with **on-device OCR**, so scans arrive on your computer as searchable `scanned` Inbox documents. See [`docs/document-scanning.md`](docs/document-scanning.md). |
-| **Context Handoff** | Structured `/v1/handoff` packages carrying URLs or files, page titles, selected excerpts, notes, tags, and instant destination open/reveal. |
+| **Context Handoff & Browser Extension** | Structured `/v1/handoff` packages carrying URLs or files, page titles, selected excerpts, notes, and tags—plus a **Manifest V3 Browser Extension** ([`browser-extension/`](browser-extension/)) for 1-click tab/selection handoff. |
+| **Temporary LAN Share & Browser Drop** | On-demand expiring QR links (optional PIN + burn-after-use limit) so iPhones, iPads, or guest laptops **without Bridge** can download shared files or drop files/notes straight into your Inbox. |
+| **Approved Remote Folders** | Opt-in, read-only, symlink-safe folder sharing (`/v1/browse/*` over TLS 1.3 mTLS) so you can browse approved folders on your Mac from your phone and pull files on demand. |
 | **Universal Search & Intelligence** | Instant local **SQLite FTS5** search (`Cmd/Ctrl+K`, `< 10ms` across 10,000 items) across Inbox, Handoffs, Clipboard, Transfers, and Devices, plus local entity recognition and plain-text/Markdown/JSON/CSV/code indexing. |
 | **Bridge Automate** | Safe, loop-guarded **Trigger → Condition → Action** rules (`transfer_completed`, `inbox_item_received`, `handoff_received`, `device_online`) with built-in templates and execution logs. |
 | **Resumable Transfers** | `4 MiB` chunked HTTP streaming with SQLite chunk bitmaps, per-chunk `X-Chunk-SHA256`, full-file SHA-256 verification, folder preservation, pause/resume/cancel, and exponential-backoff retries. |
@@ -73,8 +76,9 @@ flowchart LR
 ### Repository Layout
 
 - [`core/`](core/) — Pure Go engine (`crypto`, `storage`, `discovery`, `pairing`, `transfer`, `clipboard`, `inbox`, `handoff`, `intel`, `search`, `automate`, `relay`, `server`, `pkg/bridge`, and CLI/daemon `cmd/bridge`).
-- [`desktop/`](desktop/) — Cross-platform Wails v2 application (`macOS`, `Windows`, `Linux`) with React 19, TypeScript, and Tailwind CSS (`Home`, `Inbox`, `Handoff`, `Clipboard`, `Automate`, `Devices`, `Activity`, and `Cmd/Ctrl+K` Universal Search).
-- [`android/`](android/) — Kotlin + Jetpack Compose Android companion app with embedded TLS 1.3 receiver, Share Sheet capture, resumable chunk tracking, `RelayTunnelManager`, `NsdManager`, and CameraX QR scanner.
+- [`desktop/`](desktop/) — Cross-platform Wails v2 application (`macOS`, `Windows`, `Linux`) with React 19, TypeScript, and Tailwind CSS, native notifications, and menu-bar/system-tray controls.
+- [`android/`](android/) — Kotlin + Jetpack Compose Android companion app with embedded TLS 1.3 receiver, Share Sheet capture, Document Scanner + OCR, Quick Settings Tile, resumable chunk tracking, `RelayTunnelManager`, `NsdManager`, and CameraX QR scanner.
+- [`browser-extension/`](browser-extension/) — Chrome / Brave / Edge Manifest V3 extension talking exclusively to `127.0.0.1:53318` via a 256-bit local Bearer token.
 - [`docs/protocol-v1.md`](docs/protocol-v1.md) — `BRIDGE/1` wire protocol, QR payload, and chunk bitmap specification.
 - [`docs/remote-connectivity.md`](docs/remote-connectivity.md) — Direct LAN, VPN/Tailnet, and Zero-Knowledge TLS 1.3 Relay architecture, self-hosting guide, and operational cost profile.
 - [`docs/threat-model.md`](docs/threat-model.md) — Threat model, cryptographic design, zero-knowledge relay guarantees, path-traversal containment, and clipboard protections.

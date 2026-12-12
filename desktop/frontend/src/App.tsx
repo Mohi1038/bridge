@@ -14,6 +14,7 @@ import {
   Pause,
   Play,
   Plus,
+  QrCode,
   RefreshCw,
   Search,
   Send,
@@ -33,8 +34,10 @@ import { HandoffView } from './components/HandoffView';
 import { InboxView } from './components/InboxView';
 import { IncomingTransferDialog } from './components/IncomingTransferDialog';
 import { PairingDialog } from './components/PairingDialog';
+import { RemoteBrowseDialog } from './components/RemoteBrowseDialog';
 import { SendTextDialog } from './components/SendTextDialog';
 import { SettingsDialog } from './components/SettingsDialog';
+import { WebShareDialog } from './components/WebShareDialog';
 import { bridgeApi, isWailsRuntime } from './lib/bridgeApi';
 import { formatBytes, formatEta, formatRelativeTime, formatSpeed, osDisplay } from './lib/format';
 import type {
@@ -114,6 +117,11 @@ export function App() {
   const [pairInitialAddr, setPairInitialAddr] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sendTextOpen, setSendTextOpen] = useState(false);
+  const [webShareOpen, setWebShareOpen] = useState(false);
+  const [webShareMode, setWebShareMode] = useState<'download' | 'receive'>('download');
+  const [remoteBrowseOpen, setRemoteBrowseOpen] = useState(false);
+  const [remoteBrowseDeviceId, setRemoteBrowseDeviceId] = useState('');
+  const [remoteBrowseTab, setRemoteBrowseTab] = useState<'browse' | 'my-folders'>('browse');
   const [approvalTransfer, setApprovalTransfer] = useState<TransferRecord | null>(null);
 
   const [dragActive, setDragActive] = useState(false);
@@ -278,6 +286,11 @@ export function App() {
       }),
       rt.EventsOn('inbox:updated', () => {
         void refreshInbox();
+      }),
+      rt.EventsOn('webshare:received', (data) => {
+        void refreshInbox();
+        const msg = (data as { title?: string })?.title;
+        if (msg) setAnnouncement(msg);
       }),
       rt.EventsOn('handoff:received', (data) => {
         const pkg = data as HandoffPackage;
@@ -609,6 +622,17 @@ export function App() {
             </button>
             <button
               type="button"
+              onClick={() => {
+                setWebShareMode('download');
+                setWebShareOpen(true);
+              }}
+              className="flex items-center gap-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+            >
+              <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>QR Share</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setSendTextOpen(true)}
               className="flex items-center gap-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
             >
@@ -814,6 +838,29 @@ export function App() {
                   >
                     <Send className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Send Text</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWebShareMode('receive');
+                      setWebShareOpen(true);
+                    }}
+                    className="flex items-center gap-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                  >
+                    <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Browser Drop QR</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRemoteBrowseDeviceId(activeTargetId);
+                      setRemoteBrowseTab('browse');
+                      setRemoteBrowseOpen(true);
+                    }}
+                    className="flex items-center gap-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Remote Folders</span>
                   </button>
                 </div>
 
@@ -1263,17 +1310,30 @@ export function App() {
                     Manage trusted identities, permissions, and LAN discovery
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPairInitialAddr('');
-                    setPairDialogOpen(true);
-                  }}
-                  className="flex items-center gap-1.5 rounded bg-[var(--text-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--bg-canvas)]"
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Pair or Diagnose IP</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRemoteBrowseTab('my-folders');
+                      setRemoteBrowseOpen(true);
+                    }}
+                    className="flex items-center gap-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Shared Folders</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPairInitialAddr('');
+                      setPairDialogOpen(true);
+                    }}
+                    className="flex items-center gap-1.5 rounded bg-[var(--text-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--bg-canvas)]"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Pair or Diagnose IP</span>
+                  </button>
+                </div>
               </div>
 
               {pendingPairings.length > 0 && (
@@ -1379,6 +1439,17 @@ export function App() {
                             <div className="flex flex-wrap items-center gap-2 text-xs">
                               <button
                                 type="button"
+                                onClick={() => {
+                                  setRemoteBrowseDeviceId(dev.deviceId);
+                                  setRemoteBrowseTab('browse');
+                                  setRemoteBrowseOpen(true);
+                                }}
+                                className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                              >
+                                Browse Files
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() =>
                                   void bridgeApi.updateTrustedDevice({ ...dev, favorite: !dev.favorite }).then(refreshAll)
                                 }
@@ -1472,6 +1543,21 @@ export function App() {
         selectedDeviceId={activeTargetId}
         onSend={handleSendText}
         onClose={() => setSendTextOpen(false)}
+      />
+
+      <WebShareDialog
+        open={webShareOpen}
+        initialMode={webShareMode}
+        onClose={() => setWebShareOpen(false)}
+      />
+
+      <RemoteBrowseDialog
+        open={remoteBrowseOpen}
+        onClose={() => setRemoteBrowseOpen(false)}
+        devices={trustedDevices}
+        initialDeviceId={remoteBrowseDeviceId || activeTargetId}
+        initialTab={remoteBrowseTab}
+        onPulled={() => void refreshInbox()}
       />
 
       <CommandSearchDialog

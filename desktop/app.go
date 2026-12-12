@@ -39,6 +39,7 @@ func (a *App) startup(ctx context.Context) {
 		if a.ctx != nil {
 			runtime.EventsEmit(a.ctx, ev.Type, ev.Payload)
 		}
+		a.maybeNotifyDesktopEvent(ev)
 	})
 	if err := a.engine.Start(ctx); err != nil {
 		runtime.LogErrorf(ctx, "bridge start error: %v", err)
@@ -231,6 +232,14 @@ func (a *App) QuitApp() {
 	}
 }
 
+func (a *App) showWindow() {
+	if a.ctx == nil {
+		return
+	}
+	runtime.WindowUnminimise(a.ctx)
+	runtime.Show(a.ctx)
+}
+
 func (a *App) ChooseDownloadDir() (string, error) {
 	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
 		Title:                "Select Bridge Download Folder",
@@ -379,4 +388,97 @@ func (a *App) OpenTransferLocation(targetPath string) error {
 	default:
 		return exec.Command("xdg-open", dir).Start()
 	}
+}
+
+func (a *App) PickShareFiles() ([]string, error) {
+	files, err := runtime.OpenMultipleFilesDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "Select Files for Temporary LAN Share Link",
+	})
+	if err != nil {
+		return nil, err
+	}
+	return files, nil
+}
+
+func (a *App) CreateShareLink(in bridge.CreateShareInput) (bridge.ShareLink, error) {
+	if a.engine == nil {
+		return bridge.ShareLink{}, fmt.Errorf("engine not initialized")
+	}
+	return a.engine.CreateShareLink(in)
+}
+
+func (a *App) ListShareLinks() ([]bridge.ShareLink, error) {
+	if a.engine == nil {
+		return nil, fmt.Errorf("engine not initialized")
+	}
+	return a.engine.ListShareLinks(), nil
+}
+
+func (a *App) RevokeShareLink(id string) error {
+	if a.engine == nil {
+		return fmt.Errorf("engine not initialized")
+	}
+	return a.engine.RevokeShareLink(id)
+}
+
+func (a *App) ChooseAndApproveFolder(alias string) (bridge.ApprovedFolder, error) {
+	if a.engine == nil {
+		return bridge.ApprovedFolder{}, fmt.Errorf("engine not initialized")
+	}
+	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "Select Folder to Share Read-Only with Paired Devices",
+	})
+	if err != nil || dir == "" {
+		return bridge.ApprovedFolder{}, err
+	}
+	return a.engine.AddApprovedFolder(alias, dir, nil)
+}
+
+func (a *App) ListApprovedFolders() ([]bridge.ApprovedFolder, error) {
+	if a.engine == nil {
+		return nil, fmt.Errorf("engine not initialized")
+	}
+	return a.engine.ListApprovedFolders()
+}
+
+func (a *App) RemoveApprovedFolder(id string) error {
+	if a.engine == nil {
+		return fmt.Errorf("engine not initialized")
+	}
+	return a.engine.RemoveApprovedFolder(id)
+}
+
+func (a *App) BrowsePeerRoots(deviceID string) ([]bridge.RemoteFolderRoot, error) {
+	if a.engine == nil {
+		return nil, fmt.Errorf("engine not initialized")
+	}
+	return a.engine.BrowsePeerRoots(a.ctx, deviceID)
+}
+
+func (a *App) BrowsePeerFolder(deviceID, folderID, subPath string) (bridge.RemoteFolderListing, error) {
+	if a.engine == nil {
+		return bridge.RemoteFolderListing{}, fmt.Errorf("engine not initialized")
+	}
+	return a.engine.BrowsePeerFolder(a.ctx, deviceID, folderID, subPath)
+}
+
+func (a *App) PullPeerFile(deviceID, folderID, relPath string) (bridge.InboxItem, error) {
+	if a.engine == nil {
+		return bridge.InboxItem{}, fmt.Errorf("engine not initialized")
+	}
+	return a.engine.PullPeerFile(a.ctx, deviceID, folderID, relPath)
+}
+
+func (a *App) GetExtensionConfig() (bridge.ExtensionConfig, error) {
+	if a.engine == nil {
+		return bridge.ExtensionConfig{}, fmt.Errorf("engine not initialized")
+	}
+	return a.engine.GetExtensionConfig(), nil
+}
+
+func (a *App) RotateExtensionToken() (bridge.ExtensionConfig, error) {
+	if a.engine == nil {
+		return bridge.ExtensionConfig{}, fmt.Errorf("engine not initialized")
+	}
+	return a.engine.RotateExtensionToken()
 }

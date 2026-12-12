@@ -241,6 +241,29 @@ type AutomationRun struct {
 	CreatedAt   int64  `json:"createdAt"`
 }
 
+// ApprovedFolder represents an explicitly approved local directory shared read-only with paired devices.
+type ApprovedFolder struct {
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	LocalPath      string   `json:"localPath"`
+	ReadOnly       bool     `json:"readOnly"`
+	AllowedDevices []string `json:"allowedDevices"`
+	CreatedAt      int64    `json:"createdAt"`
+}
+
+// AllowsPeer reports whether deviceID is authorized to browse or pull from this folder.
+func (f ApprovedFolder) AllowsPeer(deviceID string) bool {
+	if len(f.AllowedDevices) == 0 {
+		return true
+	}
+	for _, id := range f.AllowedDevices {
+		if id == deviceID {
+			return true
+		}
+	}
+	return false
+}
+
 // Store wraps SQLite persistence with WAL mode and strict foreign keys.
 type Store struct {
 	db *sql.DB
@@ -475,6 +498,18 @@ CREATE TABLE IF NOT EXISTS automation_runs (
 
 CREATE INDEX IF NOT EXISTS idx_automation_runs_created ON automation_runs(created_at DESC);`,
 		},
+		{
+			version: 6,
+			sql: `
+CREATE TABLE IF NOT EXISTS approved_folders (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	local_path TEXT NOT NULL,
+	read_only INTEGER NOT NULL DEFAULT 1,
+	allowed_devices_json TEXT NOT NULL DEFAULT '[]',
+	created_at INTEGER NOT NULL
+);`,
+		},
 	}
 
 	for _, m := range migrations {
@@ -529,6 +564,23 @@ func (s *Store) SaveSettings(cfg Settings) error {
 	}
 	_, err = s.db.Exec(`INSERT INTO settings(key, value) VALUES('app_settings', ?)
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, string(raw))
+	return err
+}
+
+// GetKV reads a raw configuration string from the key-value settings table.
+func (s *Store) GetKV(key string) (string, error) {
+	var val string
+	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return val, err
+}
+
+// SetKV writes a raw configuration string into the key-value settings table.
+func (s *Store) SetKV(key, value string) error {
+	_, err := s.db.Exec(`INSERT INTO settings(key, value) VALUES(?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
 	return err
 }
 
@@ -1744,4 +1796,81 @@ FROM automation_runs ORDER BY created_at DESC LIMIT ?`, limit)
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// UpsertApprovedFolder saves or updates an explicitly approved folder for remote browsing.
+func (s *Store) UpsertApprovedFolder(f ApprovedFolder) error {
+	allowedJSON, err := json.Marshal(f.AllowedDevices)
+	if err != nil {
+		allowedJSON = []byte("[]")
+	}
+	_, err = s.db.Exec(`
+INSERT INTO approved_folders (id, name, local_path, read_only, allowed_devices_json, created_at)
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+	name = excluded.name,
+	local_path = excluded.local_path,
+	read_only = excluded.read_only,
+	allowed_devices_json = excluded.allowed_devices_json`,
+		f.ID, f.Name, f.LocalPath, boolToInt(f.ReadOnly), string(allowedJSON), f.CreatedAt,
+	)
+	return err
+}
+
+// GetApprovedFolder fetches a single approved folder by ID.
+func (s *Store) GetApprovedFolder(id string) (*ApprovedFolder, error) {
+	var f ApprovedFolder
+	var ro int
+	var allowedRaw string
+	err := s.db.QueryRow(`
+SELECT id, name, local_path, read_only, allowed_devices_json, created_at
+FROM approved_folders WHERE id = ?`, id).Scan(
+		&f.ID, &f.Name, &f.LocalPath, &ro, &allowedRaw, &f.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	f.ReadOnly = ro != 0
+	_ = json.Unmarshal([]byte(allowedRaw), &f.AllowedDevices)
+	if f.AllowedDevices == nil {
+		f.AllowedDevices = []string{}
+	}
+	return &f, nil
+}
+
+// ListApprovedFolders lists all explicitly approved folders ordered by creation time.
+func (s *Store) ListApprovedFolders() ([]ApprovedFolder, error) {
+	rows, err := s.db.Query(`
+SELECT id, name, local_path, read_only, allowed_devices_json, created_at
+FROM approved_folders ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []ApprovedFolder
+	for rows.Next() {
+		var f ApprovedFolder
+		var ro int
+		var allowedRaw string
+		if err := rows.Scan(&f.ID, &f.Name, &f.LocalPath, &ro, &allowedRaw, &f.CreatedAt); err != nil {
+			return nil, err
+		}
+		f.ReadOnly = ro != 0
+		_ = json.Unmarshal([]byte(allowedRaw), &f.AllowedDevices)
+		if f.AllowedDevices == nil {
+			f.AllowedDevices = []string{}
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+// DeleteApprovedFolder revokes remote browsing access to an approved folder.
+func (s *Store) DeleteApprovedFolder(id string) error {
+	_, err := s.db.Exec(`DELETE FROM approved_folders WHERE id = ?`, id)
+	return err
 }

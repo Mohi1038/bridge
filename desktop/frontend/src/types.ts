@@ -291,3 +291,75 @@ export interface RelayStatus {
   lastError?: string;
   connectedAt?: number;
 }
+
+export interface ShareFileItem {
+  index: number;
+  name: string;
+  sizeBytes: number;
+  sha256: string;
+  mimeType: string;
+}
+
+export interface CreateShareInput {
+  mode: 'download' | 'receive';
+  title?: string;
+  paths?: string[];
+  textContent?: string;
+  pin?: string;
+  ttlMinutes?: number;
+  maxUses?: number;
+}
+
+export interface ShareLink {
+  id: string;
+  token: string;
+  mode: 'download' | 'receive';
+  title: string;
+  url: string;
+  allUrls: string[];
+  hasPin: boolean;
+  files: ShareFileItem[];
+  textContent?: string;
+  maxUses: number;
+  usedCount: number;
+  expiresAt: number;
+  revoked: boolean;
+  createdAt: number;
+}
+
+export interface ApprovedFolder {
+  id: string;
+  name: string;
+  localPath: string;
+  readOnly: boolean;
+  allowedDevices: string[];
+  createdAt: number;
+}
+
+export interface RemoteFolderRoot {
+  id: string;
+  name: string;
+  readOnly: boolean;
+}
+
+export interface RemoteEntry {
+  name: string;
+  relPath: string;
+  isDir: boolean;
+  sizeBytes: number;
+  modifiedAt: number;
+}
+
+export interface RemoteFolderListing {
+  folderId: string;
+  folderName: string;
+  subPath: string;
+  entries: RemoteEntry[];
+}
+
+export interface ExtensionConfig {
+  endpoint: string;
+  port: number;
+  token: string;
+  running: boolean;
+}

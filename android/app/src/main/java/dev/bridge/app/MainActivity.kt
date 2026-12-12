@@ -59,9 +59,13 @@ import dev.bridge.app.discovery.DiscoveredDevice
 import dev.bridge.app.discovery.NsdDiscoveryManager
 import dev.bridge.app.relay.RelayTunnelManager
 import dev.bridge.app.server.BridgeHttpServer
+import dev.bridge.app.server.WebShareServer
+import dev.bridge.app.service.BridgeQuickTileService
 import dev.bridge.app.service.BridgeTransferService
 import dev.bridge.app.transfer.BridgeClient
 import dev.bridge.app.ui.FileOpener
+import dev.bridge.app.ui.MobileRemoteBrowseDialog
+import dev.bridge.app.ui.MobileWebShareDialog
 import dev.bridge.app.ui.QrCameraScanner
 import dev.bridge.app.ui.generateQrBitmap
 import dev.bridge.app.ui.theme.BridgeColors
@@ -83,8 +87,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var server: BridgeHttpServer
     private lateinit var discovery: NsdDiscoveryManager
     private lateinit var relayManager: RelayTunnelManager
+    private lateinit var webShareServer: WebShareServer
 
     private val incomingApprovalState = mutableStateOf<TransferRecord?>(null)
+    private val quickActionRequestedState = mutableStateOf(false)
     private val pendingSharedUrisState = mutableStateOf<List<Uri>>(emptyList())
     private val pendingSharedTextState = mutableStateOf("")
     private val pendingSharedSubjectState = mutableStateOf("")
@@ -116,6 +122,7 @@ class MainActivity : ComponentActivity() {
         server.start()
         relayManager = RelayTunnelManager(identity, repo, server)
         client.relayManager = relayManager
+        webShareServer = WebShareServer(this, repo)
 
         clipListener = ClipboardManager.OnPrimaryClipChangedListener {
             val cfg = repo.getSettings()
@@ -155,11 +162,14 @@ class MainActivity : ComponentActivity() {
                     server = server,
                     discovery = discovery,
                     relayManager = relayManager,
+                    webShareServer = webShareServer,
                     incomingApproval = incomingApprovalState.value,
                     pendingSharedUris = pendingSharedUrisState.value,
                     pendingSharedText = pendingSharedTextState.value,
                     pendingSharedSubject = pendingSharedSubjectState.value,
+                    quickActionRequested = quickActionRequestedState.value,
                     onClearIncomingApproval = { incomingApprovalState.value = null },
+                    onClearQuickAction = { quickActionRequestedState.value = false },
                     onClearPendingShare = {
                         pendingSharedUrisState.value = emptyList()
                         pendingSharedTextState.value = ""
@@ -178,6 +188,10 @@ class MainActivity : ComponentActivity() {
 
     private fun handleShareIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.action == BridgeQuickTileService.ACTION_QUICK_SEND) {
+            quickActionRequestedState.value = true
+            return
+        }
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -217,6 +231,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         clipListener?.let { clipboardManager.removePrimaryClipChangedListener(it) }
         activityScope.cancel()
+        webShareServer.stopAll()
         relayManager.stop()
         discovery.stop()
         server.stop()
@@ -232,11 +247,14 @@ private fun BridgeAppScreen(
     server: BridgeHttpServer,
     discovery: NsdDiscoveryManager,
     relayManager: RelayTunnelManager,
+    webShareServer: WebShareServer,
     incomingApproval: TransferRecord?,
     pendingSharedUris: List<Uri>,
     pendingSharedText: String,
     pendingSharedSubject: String,
+    quickActionRequested: Boolean,
     onClearIncomingApproval: () -> Unit,
+    onClearQuickAction: () -> Unit,
     onClearPendingShare: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -262,7 +280,6 @@ private fun BridgeAppScreen(
     val targetDevice = remember(activeTrusted, selectedDeviceId) {
         activeTrusted.firstOrNull { it.deviceId == selectedDeviceId } ?: activeTrusted.firstOrNull()
     }
-
     var statusBanner by remember { mutableStateOf("") }
     var showPairDialog by remember { mutableStateOf(false) }
     var pairPrefillAddr by remember { mutableStateOf("") }
@@ -270,6 +287,38 @@ private fun BridgeAppScreen(
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showSearchDialog by remember { mutableStateOf(false) }
     var showHandoffDialog by remember { mutableStateOf(false) }
+    var showWebShareDialog by remember { mutableStateOf(false) }
+    var showRemoteBrowseDialog by remember { mutableStateOf(false) }
+
+    val pushCurrentClipboard: () -> Unit = {
+        val peer = targetDevice
+        if (peer == null) {
+            statusBanner = "Pair a device before pushing clipboard text."
+            showPairDialog = true
+        } else if (!peer.allowClipboard) {
+            statusBanner = "Allow clipboard sharing for ${peer.name} in Devices first."
+            activeTab = 4
+        } else {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val text = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+            if (text.isBlank()) {
+                statusBanner = "There is no text on the clipboard to push."
+            } else {
+                scope.launch(Dispatchers.IO) {
+                    runCatching { client.pushClipboard(text, peer) }
+                        .onSuccess {
+                            withContext(Dispatchers.Main) {
+                                activeTab = 3
+                                statusBanner = "Clipboard pushed to ${peer.name}."
+                            }
+                        }
+                        .onFailure { err ->
+                            withContext(Dispatchers.Main) { statusBanner = err.message ?: "Clipboard push failed." }
+                        }
+                }
+            }
+        }
+    }
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         val peer = targetDevice
@@ -511,6 +560,8 @@ private fun BridgeAppScreen(
                     scanProgress = scanProgress,
                     onSendText = { showTextDialog = true },
                     onOpenHandoffDialog = { showHandoffDialog = true },
+                    onOpenWebShareDialog = { showWebShareDialog = true },
+                    onOpenRemoteBrowseDialog = { showRemoteBrowseDialog = true },
                     onOpenHandoff = { h ->
                         val updated = repo.markHandoffOpened(h.id) ?: h
                         if (updated.url.isNotBlank() && repo.isSafeHttpUrl(updated.url)) {
@@ -656,6 +707,40 @@ private fun BridgeAppScreen(
         }
     }
 
+    if (quickActionRequested) {
+        AlertDialog(
+            onDismissRequest = onClearQuickAction,
+            containerColor = BridgeColors.Surface,
+            title = { Text("Quick Send", color = BridgeColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+            text = { Text("Choose an action for your paired device.", color = BridgeColors.TextSecondary, fontSize = 13.sp) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onClearQuickAction()
+                        pushCurrentClipboard()
+                    },
+                ) {
+                    Text("Push Clipboard", color = BridgeColors.TextPrimary)
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            onClearQuickAction()
+                            startDocumentScan()
+                        },
+                    ) {
+                        Text("Scan to Mac", color = BridgeColors.TextPrimary)
+                    }
+                    TextButton(onClick = onClearQuickAction) {
+                        Text("Cancel", color = BridgeColors.TextSecondary)
+                    }
+                }
+            },
+        )
+    }
+
     if (showPairDialog) {
         PairDeviceModal(
             identity = identity,
@@ -756,6 +841,22 @@ private fun BridgeAppScreen(
             },
         )
     }
+
+    if (showWebShareDialog) {
+        MobileWebShareDialog(
+            webShareServer = webShareServer,
+            onDismiss = { showWebShareDialog = false },
+        )
+    }
+
+    if (showRemoteBrowseDialog) {
+        MobileRemoteBrowseDialog(
+            peer = targetDevice,
+            client = client,
+            onDismiss = { showRemoteBrowseDialog = false },
+            onPulled = { activeTab = 2 },
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -778,6 +879,8 @@ private fun HomeSection(
     scanProgress: String,
     onSendText: () -> Unit,
     onOpenHandoffDialog: () -> Unit,
+    onOpenWebShareDialog: () -> Unit,
+    onOpenRemoteBrowseDialog: () -> Unit,
     onOpenHandoff: (HandoffPackageRecord) -> Unit,
     onSaveHandoffToInbox: (HandoffPackageRecord) -> Unit,
     onDismissHandoff: (HandoffPackageRecord) -> Unit,
@@ -998,6 +1101,24 @@ private fun HomeSection(
                         Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp), tint = BridgeColors.TextPrimary)
                         Spacer(Modifier.width(6.dp))
                         Text("Handoff", fontSize = 12.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenRemoteBrowseDialog,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, BridgeColors.Border),
+                    ) {
+                        Icon(Icons.Outlined.FolderShared, contentDescription = null, modifier = Modifier.size(16.dp), tint = BridgeColors.TextPrimary)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Remote Files", fontSize = 12.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenWebShareDialog,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, BridgeColors.Border),
+                    ) {
+                        Icon(Icons.Outlined.QrCode, contentDescription = null, modifier = Modifier.size(16.dp), tint = BridgeColors.TextPrimary)
+                        Spacer(Modifier.width(6.dp))
+                        Text("QR Share", fontSize = 12.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
                     }
                 }
                 if (scanProgress.isNotBlank()) {

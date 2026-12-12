@@ -12,6 +12,7 @@ import dev.bridge.app.data.PendingPairSession
 import dev.bridge.app.data.TransferItemState
 import dev.bridge.app.data.TransferRecord
 import dev.bridge.app.data.TrustedDevice
+import dev.bridge.app.service.BridgeTransferService
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -435,6 +436,9 @@ class BridgeHttpServer(
         }
         if (status == "pending_approval") {
             onIncomingApproval(tr)
+            if (!cfg.quietMode) {
+                BridgeTransferService.notifyAlert(context, "Bridge · Approval Needed", "${peer.name} wants to send ${items.size} item(s)")
+            }
         }
         writeJson(out, 200, buildInitResponse(tr))
     }
@@ -550,6 +554,9 @@ class BridgeHttpServer(
         val completed = tr.copy(status = "completed", transferredBytes = tr.totalBytes)
         repo.upsertTransfer(completed)
         repo.ingestTransferToInbox(completed)
+        if (!repo.getSettings().quietMode) {
+            BridgeTransferService.notifyAlert(context, "Bridge · Transfer Received", "Saved ${tr.totalFiles} item(s) from ${peer.name}")
+        }
         writeJson(
             out,
             200,
@@ -629,6 +636,9 @@ class BridgeHttpServer(
             createdAt = body.optLong("createdAt", System.currentTimeMillis()),
         )
         val saved = repo.acceptIncomingHandoff(pkg)
+        if (!repo.getSettings().quietMode) {
+            BridgeTransferService.notifyAlert(context, "Bridge Handoff", "${saved.title} · from ${peer.name}")
+        }
         writeJson(
             out,
             200,

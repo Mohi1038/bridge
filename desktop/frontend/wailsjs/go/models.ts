@@ -1,5 +1,5 @@
 export namespace bridge {
-	
+
 	export class LocalIdentityInfo {
 	    deviceId: string;
 	    shortFingerprint: string;
@@ -9,11 +9,11 @@ export namespace bridge {
 	    os: string;
 	    port: number;
 	    endpoints: string[];
-	
+
 	    static createFrom(source: any = {}) {
 	        return new LocalIdentityInfo(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.deviceId = source["deviceId"];
@@ -29,17 +29,17 @@ export namespace bridge {
 	export class QRResult {
 	    payload: pairing.QRPayload;
 	    uri: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new QRResult(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.payload = this.convertValues(source["payload"], pairing.QRPayload);
 	        this.uri = source["uri"];
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -61,8 +61,85 @@ export namespace bridge {
 
 }
 
+export namespace browse {
+
+	export class RemoteEntry {
+	    name: string;
+	    relPath: string;
+	    isDir: boolean;
+	    sizeBytes: number;
+	    modifiedAt: number;
+
+	    static createFrom(source: any = {}) {
+	        return new RemoteEntry(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.relPath = source["relPath"];
+	        this.isDir = source["isDir"];
+	        this.sizeBytes = source["sizeBytes"];
+	        this.modifiedAt = source["modifiedAt"];
+	    }
+	}
+	export class RemoteFolderListing {
+	    folderId: string;
+	    folderName: string;
+	    subPath: string;
+	    entries: RemoteEntry[];
+
+	    static createFrom(source: any = {}) {
+	        return new RemoteFolderListing(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.folderId = source["folderId"];
+	        this.folderName = source["folderName"];
+	        this.subPath = source["subPath"];
+	        this.entries = this.convertValues(source["entries"], RemoteEntry);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class RemoteFolderRoot {
+	    id: string;
+	    name: string;
+	    readOnly: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new RemoteFolderRoot(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.readOnly = source["readOnly"];
+	    }
+	}
+
+}
+
 export namespace discovery {
-	
+
 	export class DiagnosticReport {
 	    address: string;
 	    tcpReachable: boolean;
@@ -72,11 +149,11 @@ export namespace discovery {
 	    peerName?: string;
 	    certSha256?: string;
 	    error?: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new DiagnosticReport(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.address = source["address"];
@@ -103,11 +180,11 @@ export namespace discovery {
 	    online: boolean;
 	    lastSeenAt: number;
 	    latencyMs?: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new DiscoveredPeer(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.deviceId = source["deviceId"];
@@ -128,8 +205,31 @@ export namespace discovery {
 
 }
 
+export namespace extapi {
+
+	export class Config {
+	    endpoint: string;
+	    port: number;
+	    token: string;
+	    running: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new Config(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.endpoint = source["endpoint"];
+	        this.port = source["port"];
+	        this.token = source["token"];
+	        this.running = source["running"];
+	    }
+	}
+
+}
+
 export namespace intel {
-	
+
 	export class AnalysisResult {
 	    urls: string[];
 	    emails: string[];
@@ -137,11 +237,11 @@ export namespace intel {
 	    dates: string[];
 	    suggestedTags: string[];
 	    summary: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new AnalysisResult(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.urls = source["urls"];
@@ -156,7 +256,7 @@ export namespace intel {
 }
 
 export namespace pairing {
-	
+
 	export class PairResponse {
 	    deviceId: string;
 	    name: string;
@@ -167,11 +267,11 @@ export namespace pairing {
 	    sas: string;
 	    autoApproved: boolean;
 	    sessionId: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new PairResponse(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.deviceId = source["deviceId"];
@@ -194,11 +294,11 @@ export namespace pairing {
 	    createdAt: number;
 	    expiresAt: number;
 	    confirmed: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new PendingSession(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.sessionId = source["sessionId"];
@@ -210,7 +310,7 @@ export namespace pairing {
 	        this.expiresAt = source["expiresAt"];
 	        this.confirmed = source["confirmed"];
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -239,11 +339,11 @@ export namespace pairing {
 	    endpoints: string[];
 	    nonce: string;
 	    expiresAt: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new QRPayload(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.v = source["v"];
@@ -261,18 +361,18 @@ export namespace pairing {
 }
 
 export namespace relay {
-	
+
 	export class Status {
 	    enabled: boolean;
 	    relayUrl: string;
 	    connected: boolean;
 	    lastError?: string;
 	    connectedAt?: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new Status(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.enabled = source["enabled"];
@@ -286,7 +386,29 @@ export namespace relay {
 }
 
 export namespace storage {
-	
+
+	export class ApprovedFolder {
+	    id: string;
+	    name: string;
+	    localPath: string;
+	    readOnly: boolean;
+	    allowedDevices: string[];
+	    createdAt: number;
+
+	    static createFrom(source: any = {}) {
+	        return new ApprovedFolder(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.localPath = source["localPath"];
+	        this.readOnly = source["readOnly"];
+	        this.allowedDevices = source["allowedDevices"];
+	        this.createdAt = source["createdAt"];
+	    }
+	}
 	export class AuditLogEntry {
 	    id: number;
 	    eventType: string;
@@ -294,11 +416,11 @@ export namespace storage {
 	    summary: string;
 	    severity: string;
 	    createdAt: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new AuditLogEntry(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -324,11 +446,11 @@ export namespace storage {
 	    actionParam: string;
 	    createdAt: number;
 	    updatedAt: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new AutomationRule(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -360,11 +482,11 @@ export namespace storage {
 	    summary: string;
 	    errorMsg?: string;
 	    createdAt: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new AutomationRun(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -390,11 +512,11 @@ export namespace storage {
 	    content: string;
 	    sha256: string;
 	    createdAt: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ClipboardEntry(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -423,11 +545,11 @@ export namespace storage {
 	    status: string;
 	    createdAt: number;
 	    updatedAt: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new HandoffPackage(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -454,11 +576,11 @@ export namespace storage {
 	    tag: string;
 	    view: string;
 	    limit: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new InboxFilter(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.query = source["query"];
@@ -489,11 +611,11 @@ export namespace storage {
 	    deletedAt?: number;
 	    createdAt: number;
 	    updatedAt: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new InboxItem(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -522,11 +644,11 @@ export namespace storage {
 	    sourceType: string;
 	    deviceId: string;
 	    limit: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new SearchQuery(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.query = source["query"];
@@ -547,11 +669,11 @@ export namespace storage {
 	    targetRef: string;
 	    createdAt: number;
 	    score: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new SearchResult(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -579,11 +701,11 @@ export namespace storage {
 	    excludedClipboardApps: string[];
 	    remoteRelayEnabled: boolean;
 	    relayServerUrl: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.deviceName = source["deviceName"];
@@ -616,11 +738,11 @@ export namespace storage {
 	    mimeType?: string;
 	    textContent?: string;
 	    status: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new TransferItem(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -659,11 +781,11 @@ export namespace storage {
 	    updatedAt: number;
 	    completedAt?: number;
 	    items?: TransferItem[];
-	
+
 	    static createFrom(source: any = {}) {
 	        return new TransferRecord(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -684,7 +806,7 @@ export namespace storage {
 	        this.completedAt = source["completedAt"];
 	        this.items = this.convertValues(source["items"], TransferItem);
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -717,11 +839,11 @@ export namespace storage {
 	    revoked: boolean;
 	    pairedAt: number;
 	    lastSeenAt: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new TrustedDevice(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.deviceId = source["deviceId"];
@@ -738,6 +860,111 @@ export namespace storage {
 	        this.pairedAt = source["pairedAt"];
 	        this.lastSeenAt = source["lastSeenAt"];
 	    }
+	}
+
+}
+
+export namespace webshare {
+
+	export class CreateShareInput {
+	    mode: string;
+	    title: string;
+	    paths: string[];
+	    textContent: string;
+	    pin: string;
+	    ttlMinutes: number;
+	    maxUses: number;
+
+	    static createFrom(source: any = {}) {
+	        return new CreateShareInput(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.mode = source["mode"];
+	        this.title = source["title"];
+	        this.paths = source["paths"];
+	        this.textContent = source["textContent"];
+	        this.pin = source["pin"];
+	        this.ttlMinutes = source["ttlMinutes"];
+	        this.maxUses = source["maxUses"];
+	    }
+	}
+	export class ShareFileItem {
+	    index: number;
+	    name: string;
+	    sizeBytes: number;
+	    sha256: string;
+	    mimeType: string;
+
+	    static createFrom(source: any = {}) {
+	        return new ShareFileItem(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.index = source["index"];
+	        this.name = source["name"];
+	        this.sizeBytes = source["sizeBytes"];
+	        this.sha256 = source["sha256"];
+	        this.mimeType = source["mimeType"];
+	    }
+	}
+	export class ShareLink {
+	    id: string;
+	    token: string;
+	    mode: string;
+	    title: string;
+	    url: string;
+	    allUrls: string[];
+	    hasPin: boolean;
+	    files: ShareFileItem[];
+	    textContent?: string;
+	    maxUses: number;
+	    usedCount: number;
+	    expiresAt: number;
+	    revoked: boolean;
+	    createdAt: number;
+
+	    static createFrom(source: any = {}) {
+	        return new ShareLink(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.token = source["token"];
+	        this.mode = source["mode"];
+	        this.title = source["title"];
+	        this.url = source["url"];
+	        this.allUrls = source["allUrls"];
+	        this.hasPin = source["hasPin"];
+	        this.files = this.convertValues(source["files"], ShareFileItem);
+	        this.textContent = source["textContent"];
+	        this.maxUses = source["maxUses"];
+	        this.usedCount = source["usedCount"];
+	        this.expiresAt = source["expiresAt"];
+	        this.revoked = source["revoked"];
+	        this.createdAt = source["createdAt"];
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 
 }

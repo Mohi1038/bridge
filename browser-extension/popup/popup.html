@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bridge Handoff</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="header">
+    <div class="brand">
+      <img src="../icons/icon-16.png" width="16" height="16" alt="">
+      <span>bridge</span>
+    </div>
+    <button type="button" id="toggle-config-btn" class="ghost-btn">Token</button>
+  </header>
+
+  <section id="setup-panel" class="panel" hidden>
+    <p class="hint">
+      Open <strong>Bridge → Settings</strong> on this computer, click <strong>Copy Token</strong> under Browser Extension Loopback, and paste it below.
+    </p>
+    <label for="endpoint-input">Local Loopback Endpoint</label>
+    <input id="endpoint-input" type="url" value="http://127.0.0.1:53318" required>
+    <label for="token-input">Extension Bearer Token</label>
+    <input id="token-input" type="password" placeholder="Paste 64-character token" autocomplete="off">
+    <button type="button" id="save-config-btn" class="primary-btn">Connect Local Bridge</button>
+  </section>
+
+  <form id="handoff-form" class="panel">
+    <label for="target-select">Send to</label>
+    <select id="target-select"></select>
+
+    <label for="title-input">Title</label>
+    <input id="title-input" type="text" placeholder="Page title">
+
+    <label for="url-input">URL</label>
+    <input id="url-input" type="url" placeholder="https://...">
+
+    <label for="selection-input">Selected Excerpt (optional)</label>
+    <textarea id="selection-input" rows="2" placeholder="Highlighted text on page…"></textarea>
+
+    <label for="note-input">Note &amp; #tags (optional)</label>
+    <input id="note-input" type="text" placeholder="e.g. Read tonight #research">
+
+    <button type="submit" id="send-btn" class="primary-btn">Send Handoff</button>
+  </form>
+
+  <div id="status-msg" class="status" role="status" aria-live="polite"></div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

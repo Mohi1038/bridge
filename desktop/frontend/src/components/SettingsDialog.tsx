@@ -1,8 +1,8 @@
 import { useEffect, useId, useState } from 'react';
-import { FolderOpen, Shield, X } from 'lucide-react';
+import { Check, Copy, FolderOpen, RefreshCw, Shield, X } from 'lucide-react';
 import { bridgeApi, isWailsRuntime } from '../lib/bridgeApi';
 import { formatRelativeTime } from '../lib/format';
-import type { AuditLogEntry, ConflictPolicy, LocalIdentityInfo, RelayStatus, Settings } from '../types';
+import type { AuditLogEntry, ConflictPolicy, ExtensionConfig, LocalIdentityInfo, RelayStatus, Settings } from '../types';
 
 interface SettingsDialogProps {
   open: boolean;
@@ -36,14 +36,19 @@ export function SettingsDialog({
   const [form, setForm] = useState<Settings>(settings);
   const [excludedText, setExcludedText] = useState(settings.excludedClipboardApps.join(', '));
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [extConfig, setExtConfig] = useState<ExtensionConfig | null>(null);
+  const [extCopied, setExtCopied] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
     setForm(settings);
     setExcludedText(settings.excludedClipboardApps.join(', '));
-    if (open && tab === 'audit' && isWailsRuntime()) {
-      void bridgeApi.listAuditLogs(50).then((logs) => setAuditLogs(logs ?? [])).catch(() => {});
+    if (open && isWailsRuntime()) {
+      void bridgeApi.getExtensionConfig().then((cfg) => setExtConfig(cfg)).catch(() => {});
+      if (tab === 'audit') {
+        void bridgeApi.listAuditLogs(50).then((logs) => setAuditLogs(logs ?? [])).catch(() => {});
+      }
     }
   }, [settings, open, tab]);
 
@@ -354,6 +359,47 @@ export function SettingsDialog({
               </div>
             )}
           </div>
+
+          {extConfig?.running && (
+            <div className="space-y-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-medium text-[var(--text-primary)]">
+                    Browser Extension Loopback ({extConfig.endpoint})
+                  </div>
+                  <div className="text-[11px] text-[var(--text-secondary)]">
+                    Copy this local token into the Bridge Chrome/Brave/Edge extension for 1-click Handoff
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await navigator.clipboard.writeText(extConfig.token);
+                      setExtCopied(true);
+                      setTimeout(() => setExtCopied(false), 1800);
+                    }}
+                    className="flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                  >
+                    {extCopied ? <Check className="h-3 w-3 text-[var(--accent-success)]" /> : <Copy className="h-3 w-3" />}
+                    <span>{extCopied ? 'Copied' : 'Copy Token'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const next = await bridgeApi.rotateExtensionToken();
+                      setExtConfig(next);
+                    }}
+                    title="Rotate extension token"
+                    className="flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  >
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    <span>Rotate</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {identity && (
             <div className="space-y-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-[11px] text-[var(--text-secondary)]">

@@ -14,9 +14,11 @@ import (
 	"time"
 
 	"github.com/bridge-connect/bridge/core/internal/automate"
+	"github.com/bridge-connect/bridge/core/internal/browse"
 	"github.com/bridge-connect/bridge/core/internal/clipboard"
 	"github.com/bridge-connect/bridge/core/internal/crypto"
 	"github.com/bridge-connect/bridge/core/internal/discovery"
+	"github.com/bridge-connect/bridge/core/internal/extapi"
 	"github.com/bridge-connect/bridge/core/internal/handoff"
 	"github.com/bridge-connect/bridge/core/internal/inbox"
 	"github.com/bridge-connect/bridge/core/internal/intel"
@@ -26,6 +28,7 @@ import (
 	"github.com/bridge-connect/bridge/core/internal/server"
 	"github.com/bridge-connect/bridge/core/internal/storage"
 	"github.com/bridge-connect/bridge/core/internal/transfer"
+	"github.com/bridge-connect/bridge/core/internal/webshare"
 )
 
 const DefaultPort = 53317
@@ -72,6 +75,9 @@ type Engine struct {
 	handoff   *handoff.Service
 	search    *search.Service
 	automate  *automate.Service
+	browse    *browse.Service
+	webshare  *webshare.Service
+	extapi    *extapi.Server
 	relay     *relay.Client
 	discovery *discovery.Service
 	node      *server.Node
@@ -144,12 +150,36 @@ func NewEngine(cfg Config) (*Engine, error) {
 	}
 	e.handoff = handoff.NewService(store, e.inbox)
 	e.search = search.NewService(store)
+	e.browse = browse.NewService(store)
 	e.automate = automate.NewService(store, e.inbox, e.handoff, e.GetSettings, func(evType string, payload any) {
 		e.broadcastEvent(server.Event{Type: evType, Payload: payload})
 	})
+	bindHost := ""
+	if strings.HasPrefix(cfg.ListenAddr, "127.0.0.1:") {
+		bindHost = "127.0.0.1"
+	}
+	e.webshare = webshare.NewService(store, e.inbox, e.GetSettings, func(evType string, payload any) {
+		e.broadcastEvent(server.Event{Type: evType, Payload: payload})
+	}, bindHost)
 
 	stagingDir := filepath.Join(cfg.DataDir, "staging")
 	e.node = server.NewNode(id, store, e.pairing, e.clipboard, e.inbox, e.handoff, stagingDir, cfg.OSName, e.GetSettings, e.broadcastEvent)
+	e.node.SetBrowseService(e.browse)
+	extSrv, err := extapi.NewServer(
+		store,
+		e.GetSettings,
+		func(hCtx context.Context, deviceID, contentType, title, rawURL, selectedText, note string, tags []string) (storage.HandoffPackage, error) {
+			return e.SendHandoff(hCtx, deviceID, contentType, title, rawURL, selectedText, note, "", tags)
+		},
+		func(title, body string, tags []string) (storage.InboxItem, error) {
+			return e.CreateInboxNote(title, body, tags)
+		},
+	)
+	if err != nil {
+		store.Close()
+		return nil, err
+	}
+	e.extapi = extSrv
 	e.relay = relay.NewClient(id, func(peerID string) bool {
 		dev, err := store.GetTrustedDevice(peerID)
 		return err == nil && dev != nil && !dev.Revoked
@@ -180,6 +210,13 @@ func (e *Engine) Start(ctx context.Context) error {
 	if err := e.node.Start(e.cfg.ListenAddr); err != nil {
 		return err
 	}
+	extPort := extapi.DefaultLoopbackPort
+	if strings.HasSuffix(e.cfg.ListenAddr, ":0") {
+		extPort = 0
+	}
+	if e.extapi != nil {
+		_ = e.extapi.Start(extPort)
+	}
 
 	port := e.node.Port()
 	e.mu.Lock()
@@ -209,6 +246,12 @@ func (e *Engine) Stop(ctx context.Context) error {
 	}
 	if e.discovery != nil {
 		e.discovery.Stop()
+	}
+	if e.webshare != nil {
+		e.webshare.Stop()
+	}
+	if e.extapi != nil {
+		_ = e.extapi.Stop(ctx)
 	}
 	if e.relay != nil {
 		e.relay.Stop()
@@ -802,6 +845,79 @@ func (e *Engine) ListAutomationRuns(limit int) ([]storage.AutomationRun, error) 
 // RespondAutomationRun approves or rejects a pending confirmation run.
 func (e *Engine) RespondAutomationRun(runID string, approve bool) (*storage.AutomationRun, error) {
 	return e.automate.RespondRun(runID, approve)
+}
+
+// CreateShareLink creates a temporary expiring LAN download link or Browser Receiver dropbox.
+func (e *Engine) CreateShareLink(in webshare.CreateShareInput) (webshare.ShareLink, error) {
+	return e.webshare.CreateLink(in)
+}
+
+// ListShareLinks lists all active and historical temporary LAN links.
+func (e *Engine) ListShareLinks() []webshare.ShareLink {
+	return e.webshare.ListLinks()
+}
+
+// RevokeShareLink revokes a temporary LAN link immediately.
+func (e *Engine) RevokeShareLink(id string) error {
+	return e.webshare.RevokeLink(id)
+}
+
+// AddApprovedFolder explicitly approves a local directory for read-only remote browsing by paired peers.
+func (e *Engine) AddApprovedFolder(name, localPath string, allowedDevices []string) (storage.ApprovedFolder, error) {
+	return e.browse.AddFolder(name, localPath, allowedDevices)
+}
+
+// ListApprovedFolders returns all locally approved shared directories.
+func (e *Engine) ListApprovedFolders() ([]storage.ApprovedFolder, error) {
+	return e.browse.ListLocal()
+}
+
+// RemoveApprovedFolder revokes remote browsing access to an approved directory.
+func (e *Engine) RemoveApprovedFolder(id string) error {
+	return e.browse.RemoveFolder(id)
+}
+
+// BrowsePeerRoots queries a paired peer over mTLS for its approved shared folder roots.
+func (e *Engine) BrowsePeerRoots(ctx context.Context, deviceID string) ([]browse.RemoteFolderRoot, error) {
+	peer, addr, err := e.resolveTrustedPeerAddr(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	return e.node.BrowsePeerRoots(ctx, peer, addr)
+}
+
+// BrowsePeerFolder lists files and subdirectories inside an approved remote folder on a paired peer.
+func (e *Engine) BrowsePeerFolder(ctx context.Context, deviceID, folderID, subPath string) (browse.RemoteFolderListing, error) {
+	peer, addr, err := e.resolveTrustedPeerAddr(deviceID)
+	if err != nil {
+		return browse.RemoteFolderListing{}, err
+	}
+	return e.node.BrowsePeerFolder(ctx, peer, addr, folderID, subPath)
+}
+
+// PullPeerFile downloads a file from a paired peer's approved shared folder over mTLS and saves it locally.
+func (e *Engine) PullPeerFile(ctx context.Context, deviceID, folderID, relPath string) (storage.InboxItem, error) {
+	peer, addr, err := e.resolveTrustedPeerAddr(deviceID)
+	if err != nil {
+		return storage.InboxItem{}, err
+	}
+	return e.node.PullPeerFile(ctx, peer, addr, folderID, relPath)
+}
+
+// GetExtensionConfig returns the local loopback endpoint and bearer token for the browser extension.
+func (e *Engine) GetExtensionConfig() extapi.Config {
+	if e.extapi == nil {
+		return extapi.Config{}
+	}
+	return e.extapi.GetConfig()
+}
+
+// RotateExtensionToken rotates the local browser extension bearer token immediately.
+func (e *Engine) RotateExtensionToken() (extapi.Config, error) {
+	if e.extapi == nil {
+		return extapi.Config{}, errors.New("extension api not initialized")
+	}
+	return e.extapi.RotateToken()
 }
 
 func (e *Engine) resolveTrustedPeerAddr(deviceID string) (storage.TrustedDevice, string, error) {

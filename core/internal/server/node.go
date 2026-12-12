@@ -3,13 +3,16 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bridge-connect/bridge/core/internal/browse"
 	"github.com/bridge-connect/bridge/core/internal/clipboard"
 	"github.com/bridge-connect/bridge/core/internal/crypto"
 	"github.com/bridge-connect/bridge/core/internal/discovery"
@@ -59,6 +63,7 @@ type Node struct {
 	clipboard    *clipboard.Manager
 	inbox        *inbox.Service
 	handoff      *handoff.Service
+	browse       *browse.Service
 	getSettings  func() storage.Settings
 	osName       string
 	listener     net.Listener
@@ -115,6 +120,13 @@ func (n *Node) SetRelayDialer(fn func(ctx context.Context, deviceID string) (net
 	n.mu.Unlock()
 }
 
+// SetBrowseService attaches the opt-in approved-folder remote browsing service.
+func (n *Node) SetBrowseService(svc *browse.Service) {
+	n.mu.Lock()
+	n.browse = svc
+	n.mu.Unlock()
+}
+
 // AcceptRelayConn hands an accepted raw relay byte stream to the node's TLS 1.3 mTLS listener.
 func (n *Node) AcceptRelayConn(rawConn net.Conn) {
 	n.mu.RLock()
@@ -156,6 +168,9 @@ func (n *Node) Start(listenAddr string) error {
 	mux.HandleFunc("POST /v1/transfers/{id}/cancel", n.requireTrustedPeer(n.handlePeerCancel))
 	mux.HandleFunc("POST /v1/clipboard", n.requireTrustedPeer(n.handleClipboardPush))
 	mux.HandleFunc("POST /v1/handoff", n.requireTrustedPeer(n.handleHandoffPush))
+	mux.HandleFunc("GET /v1/browse/roots", n.requireTrustedPeer(n.handleBrowseRoots))
+	mux.HandleFunc("GET /v1/browse/{folderId}/list", n.requireTrustedPeer(n.handleBrowseList))
+	mux.HandleFunc("GET /v1/browse/{folderId}/pull", n.requireTrustedPeer(n.handleBrowsePull))
 	mux.HandleFunc("GET /v1/ws", n.requireTrustedPeer(n.handleWebSocket))
 
 	srv := &http.Server{
@@ -1530,4 +1545,218 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeJSONError(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+func (n *Node) handleBrowseRoots(w http.ResponseWriter, r *http.Request, peer storage.TrustedDevice) {
+	if n.browse == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"roots": []browse.RemoteFolderRoot{}})
+		return
+	}
+	roots, err := n.browse.RootsForPeer(peer.DeviceID)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"roots": roots})
+}
+
+func (n *Node) handleBrowseList(w http.ResponseWriter, r *http.Request, peer storage.TrustedDevice) {
+	if n.browse == nil {
+		writeJSONError(w, http.StatusNotFound, "remote browsing unavailable")
+		return
+	}
+	folderID := r.PathValue("folderId")
+	subPath := r.URL.Query().Get("subPath")
+	listing, err := n.browse.ListDirectory(peer.DeviceID, folderID, subPath)
+	if err != nil {
+		writeJSONError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, listing)
+}
+
+func (n *Node) handleBrowsePull(w http.ResponseWriter, r *http.Request, peer storage.TrustedDevice) {
+	if n.browse == nil {
+		writeJSONError(w, http.StatusNotFound, "remote browsing unavailable")
+		return
+	}
+	folderID := r.PathValue("folderId")
+	relPath := r.URL.Query().Get("relPath")
+	canonFile, displayName, sizeBytes, err := n.browse.ResolveFileForPull(peer.DeviceID, folderID, relPath)
+	if err != nil {
+		writeJSONError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	sha, err := transfer.FileSHA256(canonFile)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "compute sha256 failed")
+		return
+	}
+	f, err := os.Open(canonFile)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "open file failed")
+		return
+	}
+	defer f.Close()
+
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.FormatInt(sizeBytes, 10))
+	w.Header().Set("X-Bridge-SHA256", sha)
+	w.Header().Set("X-Bridge-Filename", url.PathEscape(displayName))
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, f)
+}
+
+// BrowsePeerRoots queries a paired peer over mTLS for its approved shared folder roots.
+func (n *Node) BrowsePeerRoots(ctx context.Context, peer storage.TrustedDevice, addr string) ([]browse.RemoteFolderRoot, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+addr+"/v1/browse/roots", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := n.clientForPeer(peer).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return nil, fmt.Errorf("browse roots failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	var wrapper struct {
+		Roots []browse.RemoteFolderRoot `json:"roots"`
+	}
+	if err := decodeJSONLimited(resp.Body, &wrapper); err != nil {
+		return nil, err
+	}
+	return wrapper.Roots, nil
+}
+
+// BrowsePeerFolder lists files and subdirectories inside an approved remote folder on a paired peer.
+func (n *Node) BrowsePeerFolder(ctx context.Context, peer storage.TrustedDevice, addr, folderID, subPath string) (browse.RemoteFolderListing, error) {
+	u := fmt.Sprintf("https://%s/v1/browse/%s/list?subPath=%s", addr, url.PathEscape(folderID), url.QueryEscape(subPath))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return browse.RemoteFolderListing{}, err
+	}
+	resp, err := n.clientForPeer(peer).Do(req)
+	if err != nil {
+		return browse.RemoteFolderListing{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return browse.RemoteFolderListing{}, fmt.Errorf("browse folder failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	var listing browse.RemoteFolderListing
+	if err := decodeJSONLimited(resp.Body, &listing); err != nil {
+		return browse.RemoteFolderListing{}, err
+	}
+	return listing, nil
+}
+
+// PullPeerFile downloads a single file from a peer's approved shared folder over mTLS,
+// verifies its SHA-256 digest, saves it to DownloadDir, and ingests it into Bridge Inbox.
+func (n *Node) PullPeerFile(ctx context.Context, peer storage.TrustedDevice, addr, folderID, relPath string) (storage.InboxItem, error) {
+	cleanRel, err := transfer.SanitizeRelativePath(filepath.Base(strings.TrimSpace(relPath)))
+	if err != nil {
+		return storage.InboxItem{}, err
+	}
+	u := fmt.Sprintf("https://%s/v1/browse/%s/pull?relPath=%s", addr, url.PathEscape(folderID), url.QueryEscape(relPath))
+	pullClient := *n.clientForPeer(peer)
+	pullClient.Timeout = 0 // allow large streaming downloads bounded by ctx
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return storage.InboxItem{}, err
+	}
+	resp, err := pullClient.Do(req)
+	if err != nil {
+		return storage.InboxItem{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return storage.InboxItem{}, fmt.Errorf("pull rejected (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+
+	expectedSHA := strings.ToLower(strings.TrimSpace(resp.Header.Get("X-Bridge-SHA256")))
+	cfg := n.getSettings()
+	destRoot := cfg.DownloadDir
+	if strings.HasPrefix(destRoot, "~/") {
+		if home, hErr := os.UserHomeDir(); hErr == nil {
+			destRoot = filepath.Join(home, destRoot[2:])
+		}
+	}
+	if err := os.MkdirAll(destRoot, 0o755); err != nil {
+		return storage.InboxItem{}, err
+	}
+	if err := os.MkdirAll(n.stagingDir, 0o700); err != nil {
+		return storage.InboxItem{}, err
+	}
+
+	stagePath := filepath.Join(n.stagingDir, "pull-"+uuid.NewString()+".bridgepart")
+	stageFile, err := os.OpenFile(stagePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return storage.InboxItem{}, err
+	}
+	hasher := sha256.New()
+	written, copyErr := io.Copy(io.MultiWriter(stageFile, hasher), resp.Body)
+	_ = stageFile.Close()
+	if copyErr != nil {
+		_ = os.Remove(stagePath)
+		return storage.InboxItem{}, copyErr
+	}
+	actualSHA := hex.EncodeToString(hasher.Sum(nil))
+	if expectedSHA != "" && actualSHA != expectedSHA {
+		_ = os.Remove(stagePath)
+		return storage.InboxItem{}, errors.New("SHA-256 verification failed on pulled file")
+	}
+
+	targetPath, err := transfer.ResolveSafeDestination(destRoot, cleanRel)
+	if err != nil {
+		_ = os.Remove(stagePath)
+		return storage.InboxItem{}, err
+	}
+	commitRes, err := transfer.PromoteStagedFile(stagePath, targetPath, actualSHA, cfg.ConflictPolicy)
+	if err != nil {
+		_ = os.Remove(stagePath)
+		return storage.InboxItem{}, err
+	}
+	_ = os.Remove(stagePath)
+
+	_ = n.store.RecordAuditLog("remote_file_pulled", peer.DeviceID, fmt.Sprintf("Pulled %q from %s", filepath.Base(commitRes.FinalPath), peer.Name), "info")
+
+	tr := &storage.TransferRecord{
+		ID:               "pull-" + uuid.NewString(),
+		Direction:        "receive",
+		Kind:             "file",
+		PeerDeviceID:     peer.DeviceID,
+		PeerName:         peer.Name,
+		PeerAddr:         addr,
+		Status:           storage.StatusCompleted,
+		TotalBytes:       written,
+		TransferredBytes: written,
+		TotalFiles:       1,
+		Items: []storage.TransferItem{{
+			ItemIndex:      0,
+			RelPath:        filepath.Base(commitRes.FinalPath),
+			SizeBytes:      written,
+			SHA256Expected: actualSHA,
+			SHA256Actual:   actualSHA,
+			FinalPath:      commitRes.FinalPath,
+			Status:         "completed",
+		}},
+	}
+	if n.inbox != nil {
+		added, iErr := n.inbox.IngestTransfer(tr, nil)
+		if iErr == nil && len(added) > 0 {
+			n.emit(Event{Type: "inbox:updated", Payload: added[0]})
+			return added[0], nil
+		}
+	}
+	return storage.InboxItem{
+		Title:     filepath.Base(commitRes.FinalPath),
+		LocalPath: commitRes.FinalPath,
+		SizeBytes: written,
+		SHA256:    actualSHA,
+	}, nil
 }
