@@ -247,6 +247,26 @@ class BridgeClient(
         executeTransferEntries(resolver, entries, kind = "file", peer = peer)
     }
 
+    /**
+     * Sends a scanned PDF together with its locally recognised text so the receiver can
+     * index it in Inbox / Universal Search. The PDF bytes remain SHA-256 verified as usual.
+     */
+    fun sendScannedDocument(
+        resolver: ContentResolver,
+        pdfUri: Uri,
+        fileName: String,
+        ocrText: String,
+        peer: TrustedDevice,
+    ) {
+        executeTransferEntries(
+            resolver,
+            listOf(pdfUri to fileName),
+            kind = "file",
+            peer = peer,
+            textContents = mapOf(0 to ocrText),
+        )
+    }
+
     fun sendFolderTree(resolver: ContentResolver, treeUri: Uri, peer: TrustedDevice) {
         val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
         val rootName = resolveTreeDocName(resolver, treeUri, rootDocId).ifBlank { "SharedFolder" }
@@ -269,6 +289,7 @@ class BridgeClient(
         entries: List<Pair<Uri, String>>,
         kind: String,
         peer: TrustedDevice,
+        textContents: Map<Int, String> = emptyMap(),
     ) {
         val transferId = UUID.randomUUID().toString()
         cancelReasons.remove(transferId)
@@ -283,6 +304,7 @@ class BridgeClient(
                 chunkSize = CHUNK_SIZE.toLong(),
                 totalChunks = totalChunks,
                 sourceUri = uri.toString(),
+                textContent = textContents[idx].orEmpty(),
             )
         }
         val totalBytes = items.sumOf { it.sizeBytes }
@@ -318,6 +340,13 @@ class BridgeClient(
                     put("sha256Expected", item.sha256Expected)
                     put("chunkSize", item.chunkSize)
                     put("totalChunks", item.totalChunks)
+                    // Optional searchable text layer for binary files (e.g. on-device OCR of a scan).
+                    // Older receivers ignore unknown/unused fields, so this stays protocol-compatible.
+                    if (tr.kind != "text" && tr.kind != "url" && item.textContent.isNotEmpty()) {
+                        put("textContent", item.textContent)
+                        val ext = item.relPath.substringAfterLast('.', "").lowercase()
+                        android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)?.let { put("mimeType", it) }
+                    }
                 })
             }
             val initBody = JSONObject().apply {

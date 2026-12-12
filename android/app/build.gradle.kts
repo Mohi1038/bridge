@@ -14,6 +14,12 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+
+        // Physical Android phones and Apple Silicon emulators are ARM; dropping x86 builds
+        // of the bundled OCR native library saves ~23 MB per APK.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     buildTypes {
@@ -70,4 +76,9 @@ dependencies {
     implementation("androidx.camera:camera-camera2:$cameraVersion")
     implementation("androidx.camera:camera-lifecycle:$cameraVersion")
     implementation("androidx.camera:camera-view:$cameraVersion")
+
+    // Document scanning: edge detection, perspective correction, and PDF generation run
+    // on-device via Google Play services; OCR uses the bundled (offline) ML Kit Latin model.
+    implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0-beta1")
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 }

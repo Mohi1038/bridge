@@ -1,6 +1,13 @@
 package dev.bridge.app
 
 import android.Manifest
+import android.app.Activity
+import android.content.ContextWrapper
+import androidx.activity.result.IntentSenderRequest
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
+import dev.bridge.app.scan.DocumentScanProcessor
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -295,6 +302,69 @@ private fun BridgeAppScreen(
         }
     }
 
+    var scanProgress by remember { mutableStateOf("") }
+    val scanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        if (result.resultCode != Activity.RESULT_OK) {
+            scanProgress = ""
+            return@rememberLauncherForActivityResult
+        }
+        val scan = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
+        val pdf = scan?.pdf
+        val peer = targetDevice
+        if (pdf == null) {
+            scanProgress = ""
+            statusBanner = "The scanner did not return a PDF. Please try again."
+            return@rememberLauncherForActivityResult
+        }
+        if (peer == null) {
+            scanProgress = ""
+            statusBanner = "Pair a device first before sending a scan."
+            showPairDialog = true
+            return@rememberLauncherForActivityResult
+        }
+        val pageUris = scan.pages.orEmpty().map { it.imageUri }
+        scanProgress = "Reading text on this phone…"
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val processed = DocumentScanProcessor.process(context, pdf.uri, pageUris, pdf.pageCount)
+                withContext(Dispatchers.Main) {
+                    scanProgress = ""
+                    activeTab = 2
+                }
+                client.sendScannedDocument(context.contentResolver, processed.pdfUri, processed.fileName, processed.ocrText, peer)
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    scanProgress = ""
+                    statusBanner = err.message ?: "Scan send failed"
+                }
+            }
+        }
+    }
+    val startDocumentScan: () -> Unit = start@{
+        val activity = context.findActivity()
+        if (targetDevice == null) {
+            statusBanner = "Pair a device first before scanning a document."
+            showPairDialog = true
+            return@start
+        }
+        if (activity == null) {
+            statusBanner = "Document scanner could not start."
+            return@start
+        }
+        statusBanner = ""
+        val options = GmsDocumentScannerOptions.Builder()
+            .setGalleryImportAllowed(true)
+            .setPageLimit(30)
+            .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG, GmsDocumentScannerOptions.RESULT_FORMAT_PDF)
+            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+            .build()
+        GmsDocumentScanning.getClient(options).getStartScanIntent(activity)
+            .addOnSuccessListener { sender -> scanLauncher.launch(IntentSenderRequest.Builder(sender).build()) }
+            .addOnFailureListener { e ->
+                statusBanner = "Document scanner unavailable (needs Google Play services): ${e.message.orEmpty()}"
+            }
+    }
+
     val tabs = listOf(
         "Home" to Icons.Outlined.Home,
         "Inbox" to Icons.Outlined.Inbox,
@@ -431,6 +501,8 @@ private fun BridgeAppScreen(
                     onSelectDevice = { selectedDeviceId = it },
                     onPickFiles = { filePicker.launch(arrayOf("*/*")) },
                     onPickFolder = { folderPicker.launch(null) },
+                    onScanDocument = startDocumentScan,
+                    scanProgress = scanProgress,
                     onSendText = { showTextDialog = true },
                     onOpenHandoffDialog = { showHandoffDialog = true },
                     onOpenHandoff = { h ->
@@ -678,6 +750,8 @@ private fun HomeSection(
     onSelectDevice: (String) -> Unit,
     onPickFiles: () -> Unit,
     onPickFolder: () -> Unit,
+    onScanDocument: () -> Unit,
+    scanProgress: String,
     onSendText: () -> Unit,
     onOpenHandoffDialog: () -> Unit,
     onOpenHandoff: (HandoffPackageRecord) -> Unit,
@@ -865,6 +939,16 @@ private fun HomeSection(
                         Text("Select Files", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
+                        onClick = onScanDocument,
+                        enabled = scanProgress.isBlank(),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, BridgeColors.Border),
+                    ) {
+                        Icon(Icons.Outlined.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp), tint = BridgeColors.TextPrimary)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Scan Document", fontSize = 12.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
                         onClick = onPickFolder,
                         shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(1.dp, BridgeColors.Border),
@@ -891,6 +975,14 @@ private fun HomeSection(
                         Spacer(Modifier.width(6.dp))
                         Text("Handoff", fontSize = 12.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
                     }
+                }
+                if (scanProgress.isNotBlank()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.5.dp, color = BridgeColors.TextSecondary)
+                        Text(scanProgress, fontSize = 12.sp, color = BridgeColors.TextSecondary)
+                    }
+                } else {
+                    Text("Scans are cropped and read on this phone, then sent as a searchable PDF.", fontSize = 11.sp, color = BridgeColors.TextSecondary)
                 }
             }
         }
@@ -2126,4 +2218,14 @@ private fun formatBytes(bytes: Long): String {
         idx++
     }
     return if (idx == 0) "${v.toInt()} B" else "%.1f %s".format(v, units[idx])
+}
+
+/** Walks the ContextWrapper chain to find the hosting Activity (needed to launch the scanner). */
+private fun Context.findActivity(): Activity? {
+    var ctx: Context? = this
+    while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return null
 }
