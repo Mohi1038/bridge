@@ -340,6 +340,32 @@ func TestEngineBroadcastClipboardAuditAndPendingApproval(t *testing.T) {
 	if err != nil || len(logs) == 0 {
 		t.Fatalf("expected audit logs on receiver, got len=%d err=%v", len(logs), err)
 	}
+
+	// Verify Bridge Inbox automatically ingested both the completed file and synced clipboard.
+	inboxItems, err := rx.ListInboxItems(storage.InboxFilter{View: "all"})
+	if err != nil || len(inboxItems) < 2 {
+		t.Fatalf("expected at least 2 ingested inbox items, got len=%d err=%v items=%+v", len(inboxItems), err, inboxItems)
+	}
+	// Verify SendText with auto-accept also flows cleanly into Inbox.
+	rxCfg.AutoAcceptTrusted = true
+	if err := rx.UpdateSettings(rxCfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.SendText(ctx, rx.Identity().DeviceID, "https://bridge.local/article"); err != nil {
+		t.Fatalf("SendText: %v", err)
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	var urlInbox []storage.InboxItem
+	for time.Now().Before(deadline) {
+		urlInbox, _ = rx.ListInboxItems(storage.InboxFilter{View: "all", Kind: "url"})
+		if len(urlInbox) >= 1 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if len(urlInbox) < 1 || urlInbox[0].Body != "https://bridge.local/article" {
+		t.Fatalf("expected URL text transfer in Inbox, got %+v", urlInbox)
+	}
 }
 
 func TestEngineRestartRecoveryAndPortRebind(t *testing.T) {

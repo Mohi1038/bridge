@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -127,6 +128,39 @@ type AuditLogEntry struct {
 	Summary       string `json:"summary"`
 	Severity      string `json:"severity"` // "info" | "warning" | "critical"
 	CreatedAt     int64  `json:"createdAt"`
+}
+
+// InboxItem represents a unified Bridge Inbox entry.
+type InboxItem struct {
+	ID               string   `json:"id"`
+	Kind             string   `json:"kind"` // "file" | "folder" | "image" | "document" | "url" | "text" | "note" | "code" | "clipboard"
+	Title            string   `json:"title"`
+	Body             string   `json:"body"`
+	RelPath          string   `json:"relPath"`
+	LocalPath        string   `json:"localPath"`
+	SHA256           string   `json:"sha256"`
+	MimeType         string   `json:"mimeType"`
+	SizeBytes        int64    `json:"sizeBytes"`
+	SourceDeviceID   string   `json:"sourceDeviceId"`
+	SourceDeviceName string   `json:"sourceDeviceName"`
+	SourceApp        string   `json:"sourceApp"`
+	TransferID       string   `json:"transferId"`
+	Tags             []string `json:"tags"`
+	Pinned           bool     `json:"pinned"`
+	Archived         bool     `json:"archived"`
+	DeletedAt        int64    `json:"deletedAt,omitempty"`
+	CreatedAt        int64    `json:"createdAt"`
+	UpdatedAt        int64    `json:"updatedAt"`
+}
+
+// InboxFilter filters queries against inbox_items.
+type InboxFilter struct {
+	Query    string `json:"query"`
+	Kind     string `json:"kind"`
+	DeviceID string `json:"deviceId"`
+	Tag      string `json:"tag"`
+	View     string `json:"view"` // "all" | "pinned" | "archived" | "trash"
+	Limit    int    `json:"limit"`
 }
 
 // Store wraps SQLite persistence with WAL mode and strict foreign keys.
@@ -259,6 +293,35 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);`,
+		},
+		{
+			version: 3,
+			sql: `
+CREATE TABLE IF NOT EXISTS inbox_items (
+	id TEXT PRIMARY KEY,
+	kind TEXT NOT NULL,
+	title TEXT NOT NULL,
+	body TEXT NOT NULL DEFAULT '',
+	rel_path TEXT NOT NULL DEFAULT '',
+	local_path TEXT NOT NULL DEFAULT '',
+	sha256 TEXT NOT NULL DEFAULT '',
+	mime_type TEXT NOT NULL DEFAULT '',
+	size_bytes INTEGER NOT NULL DEFAULT 0,
+	source_device_id TEXT NOT NULL DEFAULT '',
+	source_device_name TEXT NOT NULL DEFAULT '',
+	source_app TEXT NOT NULL DEFAULT '',
+	transfer_id TEXT NOT NULL DEFAULT '',
+	tags_json TEXT NOT NULL DEFAULT '[]',
+	pinned INTEGER NOT NULL DEFAULT 0,
+	archived INTEGER NOT NULL DEFAULT 0,
+	deleted_at INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_inbox_created ON inbox_items(pinned DESC, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_inbox_state ON inbox_items(deleted_at, archived);
+CREATE INDEX IF NOT EXISTS idx_inbox_sha256 ON inbox_items(sha256);`,
 		},
 	}
 
@@ -754,6 +817,243 @@ FROM audit_logs ORDER BY id DESC LIMIT ?`, limit)
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// UpsertInboxItem inserts or updates an inbox item.
+func (s *Store) UpsertInboxItem(item InboxItem) error {
+	tags := item.Tags
+	if tags == nil {
+		tags = []string{}
+	}
+	tagsJSON, err := json.Marshal(tags)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`
+INSERT INTO inbox_items(
+	id, kind, title, body, rel_path, local_path, sha256, mime_type, size_bytes,
+	source_device_id, source_device_name, source_app, transfer_id, tags_json,
+	pinned, archived, deleted_at, created_at, updated_at
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+	kind = excluded.kind,
+	title = excluded.title,
+	body = excluded.body,
+	rel_path = excluded.rel_path,
+	local_path = excluded.local_path,
+	sha256 = excluded.sha256,
+	mime_type = excluded.mime_type,
+	size_bytes = excluded.size_bytes,
+	source_device_id = excluded.source_device_id,
+	source_device_name = excluded.source_device_name,
+	source_app = excluded.source_app,
+	transfer_id = excluded.transfer_id,
+	tags_json = excluded.tags_json,
+	pinned = excluded.pinned,
+	archived = excluded.archived,
+	deleted_at = excluded.deleted_at,
+	updated_at = excluded.updated_at`,
+		item.ID, item.Kind, item.Title, item.Body, item.RelPath, item.LocalPath, item.SHA256, item.MimeType, item.SizeBytes,
+		item.SourceDeviceID, item.SourceDeviceName, item.SourceApp, item.TransferID, string(tagsJSON),
+		boolToInt(item.Pinned), boolToInt(item.Archived), item.DeletedAt, item.CreatedAt, item.UpdatedAt,
+	)
+	return err
+}
+
+// GetInboxItem returns a single inbox item by ID.
+func (s *Store) GetInboxItem(id string) (*InboxItem, error) {
+	row := s.db.QueryRow(`
+SELECT id, kind, title, body, rel_path, local_path, sha256, mime_type, size_bytes,
+	source_device_id, source_device_name, source_app, transfer_id, tags_json,
+	pinned, archived, deleted_at, created_at, updated_at
+FROM inbox_items WHERE id = ?`, id)
+	it, err := scanInboxItem(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &it, nil
+}
+
+// FindActiveInboxBySHA256 finds an active (non-deleted) item matching a SHA-256 and kind for deduplication.
+func (s *Store) FindActiveInboxBySHA256(sha, kind string) (*InboxItem, error) {
+	if sha == "" {
+		return nil, nil
+	}
+	row := s.db.QueryRow(`
+SELECT id, kind, title, body, rel_path, local_path, sha256, mime_type, size_bytes,
+	source_device_id, source_device_name, source_app, transfer_id, tags_json,
+	pinned, archived, deleted_at, created_at, updated_at
+FROM inbox_items WHERE sha256 = ? AND kind = ? AND deleted_at = 0 ORDER BY updated_at DESC LIMIT 1`, sha, kind)
+	it, err := scanInboxItem(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &it, nil
+}
+
+// ListInboxItems returns inbox items matching filter criteria, pinned first then newest-updated.
+func (s *Store) ListInboxItems(f InboxFilter) ([]InboxItem, error) {
+	if f.Limit <= 0 {
+		f.Limit = 200
+	}
+	view := f.View
+	if view == "" {
+		view = "all"
+	}
+
+	var clauses []string
+	var args []any
+
+	switch view {
+	case "trash":
+		clauses = append(clauses, "deleted_at > 0")
+	case "archived":
+		clauses = append(clauses, "deleted_at = 0 AND archived = 1")
+	case "pinned":
+		clauses = append(clauses, "deleted_at = 0 AND pinned = 1")
+	default:
+		clauses = append(clauses, "deleted_at = 0 AND archived = 0")
+	}
+
+	if f.Kind != "" && f.Kind != "all" {
+		clauses = append(clauses, "kind = ?")
+		args = append(args, f.Kind)
+	}
+	if f.DeviceID != "" {
+		clauses = append(clauses, "source_device_id = ?")
+		args = append(args, f.DeviceID)
+	}
+
+	sqlStr := `
+SELECT id, kind, title, body, rel_path, local_path, sha256, mime_type, size_bytes,
+	source_device_id, source_device_name, source_app, transfer_id, tags_json,
+	pinned, archived, deleted_at, created_at, updated_at
+FROM inbox_items WHERE ` + strings.Join(clauses, " AND ") + `
+ORDER BY pinned DESC, updated_at DESC LIMIT ?`
+	args = append(args, f.Limit)
+
+	rows, err := s.db.Query(sqlStr, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	needle := strings.ToLower(strings.TrimSpace(f.Query))
+	tagNeedle := strings.ToLower(strings.TrimSpace(f.Tag))
+
+	var out []InboxItem
+	for rows.Next() {
+		it, err := scanInboxItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		if tagNeedle != "" {
+			matchedTag := false
+			for _, t := range it.Tags {
+				if strings.ToLower(t) == tagNeedle {
+					matchedTag = true
+					break
+				}
+			}
+			if !matchedTag {
+				continue
+			}
+		}
+		if needle != "" {
+			hay := strings.ToLower(it.Title + "\n" + it.Body + "\n" + it.RelPath + "\n" + it.SourceDeviceName + "\n" + strings.Join(it.Tags, " "))
+			if !strings.Contains(hay, needle) {
+				continue
+			}
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// SetInboxPinned pins or unpins an inbox item.
+func (s *Store) SetInboxPinned(id string, pinned bool) error {
+	_, err := s.db.Exec(`UPDATE inbox_items SET pinned = ?, updated_at = ? WHERE id = ?`, boolToInt(pinned), time.Now().UnixMilli(), id)
+	return err
+}
+
+// SetInboxArchived archives or unarchives an inbox item.
+func (s *Store) SetInboxArchived(id string, archived bool) error {
+	_, err := s.db.Exec(`UPDATE inbox_items SET archived = ?, updated_at = ? WHERE id = ?`, boolToInt(archived), time.Now().UnixMilli(), id)
+	return err
+}
+
+// UpdateInboxTags replaces the tag list on an inbox item.
+func (s *Store) UpdateInboxTags(id string, tags []string) error {
+	if tags == nil {
+		tags = []string{}
+	}
+	raw, err := json.Marshal(tags)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`UPDATE inbox_items SET tags_json = ?, updated_at = ? WHERE id = ?`, string(raw), time.Now().UnixMilli(), id)
+	return err
+}
+
+// SoftDeleteInboxItem moves an inbox item into Trash.
+func (s *Store) SoftDeleteInboxItem(id string) error {
+	now := time.Now().UnixMilli()
+	_, err := s.db.Exec(`UPDATE inbox_items SET deleted_at = ?, pinned = 0, updated_at = ? WHERE id = ?`, now, now, id)
+	return err
+}
+
+// RestoreInboxItem restores an item from Trash.
+func (s *Store) RestoreInboxItem(id string) error {
+	_, err := s.db.Exec(`UPDATE inbox_items SET deleted_at = 0, archived = 0, updated_at = ? WHERE id = ?`, time.Now().UnixMilli(), id)
+	return err
+}
+
+// DeleteInboxItemPermanent permanently removes an item from SQLite.
+func (s *Store) DeleteInboxItemPermanent(id string) error {
+	_, err := s.db.Exec(`DELETE FROM inbox_items WHERE id = ?`, id)
+	return err
+}
+
+// PurgeDeletedInboxOlderThan permanently removes trashed items older than cutoffUnixMs (or all if cutoffUnixMs <= 0).
+func (s *Store) PurgeDeletedInboxOlderThan(cutoffUnixMs int64) (int64, error) {
+	var res sql.Result
+	var err error
+	if cutoffUnixMs <= 0 {
+		res, err = s.db.Exec(`DELETE FROM inbox_items WHERE deleted_at > 0`)
+	} else {
+		res, err = s.db.Exec(`DELETE FROM inbox_items WHERE deleted_at > 0 AND deleted_at < ?`, cutoffUnixMs)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func scanInboxItem(s scanner) (InboxItem, error) {
+	var it InboxItem
+	var tagsRaw string
+	var pinned, archived int
+	err := s.Scan(
+		&it.ID, &it.Kind, &it.Title, &it.Body, &it.RelPath, &it.LocalPath, &it.SHA256, &it.MimeType, &it.SizeBytes,
+		&it.SourceDeviceID, &it.SourceDeviceName, &it.SourceApp, &it.TransferID, &tagsRaw,
+		&pinned, &archived, &it.DeletedAt, &it.CreatedAt, &it.UpdatedAt,
+	)
+	if err != nil {
+		return it, err
+	}
+	it.Pinned = pinned != 0
+	it.Archived = archived != 0
+	_ = json.Unmarshal([]byte(tagsRaw), &it.Tags)
+	if it.Tags == nil {
+		it.Tags = []string{}
+	}
+	return it, nil
 }
 
 type scanner interface {

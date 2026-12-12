@@ -23,4 +23,6 @@ type (
 	QRPayload        = pairing.QRPayload
 	Event            = server.Event
 	AuditLogEntry    = storage.AuditLogEntry
+	InboxItem        = storage.InboxItem
+	InboxFilter      = storage.InboxFilter
 )

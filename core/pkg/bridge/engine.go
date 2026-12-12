@@ -16,6 +16,7 @@ import (
 	"github.com/bridge-connect/bridge/core/internal/clipboard"
 	"github.com/bridge-connect/bridge/core/internal/crypto"
 	"github.com/bridge-connect/bridge/core/internal/discovery"
+	"github.com/bridge-connect/bridge/core/internal/inbox"
 	"github.com/bridge-connect/bridge/core/internal/pairing"
 	"github.com/bridge-connect/bridge/core/internal/server"
 	"github.com/bridge-connect/bridge/core/internal/storage"
@@ -62,6 +63,7 @@ type Engine struct {
 	settings  storage.Settings
 	pairing   *pairing.Manager
 	clipboard *clipboard.Manager
+	inbox     *inbox.Service
 	discovery *discovery.Service
 	node      *server.Node
 	listeners []func(server.Event)
@@ -129,10 +131,11 @@ func NewEngine(cfg Config) (*Engine, error) {
 		settings:  settings,
 		pairing:   pairing.NewManager(id, store),
 		clipboard: clipboard.NewManager(store),
+		inbox:     inbox.NewService(store),
 	}
 
 	stagingDir := filepath.Join(cfg.DataDir, "staging")
-	e.node = server.NewNode(id, store, e.pairing, e.clipboard, stagingDir, cfg.OSName, e.GetSettings, e.broadcastEvent)
+	e.node = server.NewNode(id, store, e.pairing, e.clipboard, e.inbox, stagingDir, cfg.OSName, e.GetSettings, e.broadcastEvent)
 	return e, nil
 }
 
@@ -147,6 +150,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	if _, err := e.store.RecoverInterruptedTransfers(); err != nil {
 		return err
 	}
+	_, _ = e.inbox.PurgeExpiredTrash(inbox.DefaultTrashRetention)
 
 	if err := e.node.Start(e.cfg.ListenAddr); err != nil {
 		return err
@@ -466,6 +470,50 @@ func (e *Engine) BroadcastClipboard(ctx context.Context, content, sourceApp stri
 // ListAuditLogs returns recent security audit entries.
 func (e *Engine) ListAuditLogs(limit int) ([]storage.AuditLogEntry, error) {
 	return e.store.ListAuditLogs(limit)
+}
+
+// ListInboxItems returns filtered Bridge Inbox items.
+func (e *Engine) ListInboxItems(filter storage.InboxFilter) ([]storage.InboxItem, error) {
+	return e.inbox.List(filter)
+}
+
+// CreateInboxNote saves a new personal note into Bridge Inbox.
+func (e *Engine) CreateInboxNote(title, body string, tags []string) (storage.InboxItem, error) {
+	it, err := e.inbox.CreateNote(title, body, tags, e.identity.DeviceID, e.GetSettings().DeviceName)
+	if err == nil {
+		e.broadcastEvent(server.Event{Type: "inbox:updated", Payload: it})
+	}
+	return it, err
+}
+
+// ToggleInboxPin pins or unpins an inbox item.
+func (e *Engine) ToggleInboxPin(id string, pinned bool) error {
+	return e.inbox.SetPinned(id, pinned)
+}
+
+// SetInboxArchived archives or unarchives an inbox item.
+func (e *Engine) SetInboxArchived(id string, archived bool) error {
+	return e.inbox.SetArchived(id, archived)
+}
+
+// UpdateInboxTags replaces tags on an inbox item.
+func (e *Engine) UpdateInboxTags(id string, tags []string) error {
+	return e.inbox.UpdateTags(id, tags)
+}
+
+// TrashInboxItem moves an inbox item to Trash.
+func (e *Engine) TrashInboxItem(id string) error {
+	return e.inbox.Trash(id)
+}
+
+// RestoreInboxItem restores an item from Trash.
+func (e *Engine) RestoreInboxItem(id string) error {
+	return e.inbox.Restore(id)
+}
+
+// EmptyInboxTrash permanently deletes all trashed items.
+func (e *Engine) EmptyInboxTrash() (int64, error) {
+	return e.inbox.EmptyTrash()
 }
 
 // SetClipboardPaused pauses or resumes automatic clipboard syncing.

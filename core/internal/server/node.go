@@ -20,6 +20,7 @@ import (
 	"github.com/bridge-connect/bridge/core/internal/clipboard"
 	"github.com/bridge-connect/bridge/core/internal/crypto"
 	"github.com/bridge-connect/bridge/core/internal/discovery"
+	"github.com/bridge-connect/bridge/core/internal/inbox"
 	"github.com/bridge-connect/bridge/core/internal/pairing"
 	"github.com/bridge-connect/bridge/core/internal/storage"
 	"github.com/bridge-connect/bridge/core/internal/transfer"
@@ -54,6 +55,7 @@ type Node struct {
 	store        *storage.Store
 	pairing      *pairing.Manager
 	clipboard    *clipboard.Manager
+	inbox        *inbox.Service
 	getSettings  func() storage.Settings
 	osName       string
 	listener     net.Listener
@@ -74,6 +76,7 @@ func NewNode(
 	store *storage.Store,
 	pairMgr *pairing.Manager,
 	clipMgr *clipboard.Manager,
+	inboxSvc *inbox.Service,
 	stagingDir string,
 	osName string,
 	getSettings func() storage.Settings,
@@ -84,6 +87,7 @@ func NewNode(
 		store:        store,
 		pairing:      pairMgr,
 		clipboard:    clipMgr,
+		inbox:        inboxSvc,
 		getSettings:  getSettings,
 		osName:       osName,
 		stagingDir:   stagingDir,
@@ -415,10 +419,16 @@ func (n *Node) handleTransferInit(w http.ResponseWriter, r *http.Request, peer s
 			_ = n.store.UpdateTransferStatus(tr.ID, storage.StatusCompleted, tr.TotalBytes, "")
 			tr.Status = storage.StatusCompleted
 			tr.TransferredBytes = tr.TotalBytes
+			if refreshed, err := n.store.GetTransfer(tr.ID); err == nil && refreshed != nil {
+				tr = *refreshed
+			}
 		}
 	}
 
 	n.emit(Event{Type: "transfer:updated", Payload: tr})
+	if tr.Status == storage.StatusCompleted {
+		n.recordInboxTransfer(&tr)
+	}
 	if initialStatus == storage.StatusPendingApproval {
 		n.emit(Event{Type: "transfer:incoming_approval", Payload: tr})
 	}
@@ -604,6 +614,7 @@ func (n *Node) handleCommitTransfer(w http.ResponseWriter, r *http.Request, peer
 	_ = n.store.UpdateTransferStatus(tr.ID, storage.StatusCompleted, tr.TotalBytes, "")
 	if updated, err := n.store.GetTransfer(tr.ID); err == nil && updated != nil {
 		n.emit(Event{Type: "transfer:updated", Payload: updated})
+		n.recordInboxTransfer(updated)
 	}
 
 	writeJSON(w, http.StatusOK, transfer.CommitResponse{
@@ -653,6 +664,11 @@ func (n *Node) handleClipboardPush(w http.ResponseWriter, r *http.Request, peer 
 		return
 	}
 	n.emit(Event{Type: "clipboard:received", Payload: entry})
+	if n.inbox != nil {
+		if it, err := n.inbox.IngestClipboard(entry, ""); err == nil {
+			n.emit(Event{Type: "inbox:updated", Payload: it})
+		}
+	}
 	writeJSON(w, http.StatusOK, entry)
 }
 
@@ -714,8 +730,24 @@ func (n *Node) RespondIncomingTransfer(transferID string, accept bool, policy st
 	updated, _ := n.store.GetTransfer(transferID)
 	if updated != nil {
 		n.emit(Event{Type: "transfer:updated", Payload: updated})
+		n.recordInboxTransfer(updated)
 	}
 	return updated, nil
+}
+
+func (n *Node) recordInboxTransfer(tr *storage.TransferRecord) {
+	if n.inbox == nil || tr == nil || tr.Status != storage.StatusCompleted || tr.Direction != "receive" {
+		return
+	}
+	mimeHints := make(map[int]string, len(tr.Items))
+	for _, it := range tr.Items {
+		mimeHints[it.ItemIndex] = it.MimeType
+	}
+	if added, err := n.inbox.IngestTransfer(tr, mimeHints); err == nil {
+		for _, item := range added {
+			n.emit(Event{Type: "inbox:updated", Payload: item})
+		}
+	}
 }
 
 // PairWithEndpoint initiates a pairing request over TLS 1.3 to addr.

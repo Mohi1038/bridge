@@ -71,4 +71,9 @@ func TestStoreMigrationsChunkBitmapRecoveryAndAudit(t *testing.T) {
 	if err != nil || len(logs) != 1 || logs[0].EventType != "pair_approved" {
 		t.Fatalf("unexpected audit logs: %+v err=%v", logs, err)
 	}
+
+	var maxVer int
+	if err := s.db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&maxVer); err != nil || maxVer < 3 {
+		t.Fatalf("expected schema migration >= 3, got %d err=%v", maxVer, err)
+	}
 }
