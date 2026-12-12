@@ -22,6 +22,7 @@ import (
 	"github.com/bridge-connect/bridge/core/internal/discovery"
 	"github.com/bridge-connect/bridge/core/internal/handoff"
 	"github.com/bridge-connect/bridge/core/internal/inbox"
+	"github.com/bridge-connect/bridge/core/internal/intel"
 	"github.com/bridge-connect/bridge/core/internal/pairing"
 	"github.com/bridge-connect/bridge/core/internal/storage"
 	"github.com/bridge-connect/bridge/core/internal/transfer"
@@ -469,6 +470,12 @@ func (n *Node) handleTransferInit(w http.ResponseWriter, r *http.Request, peer s
 		totalBytes += im.SizeBytes
 
 		stageFile := filepath.Join(stageRoot, fmt.Sprintf("item-%d.bridgepart", idx))
+		textContent := im.TextContent
+		if req.Kind != "text" && req.Kind != "url" {
+			// For binary items, textContent is an optional sender-provided searchable text
+			// layer (e.g. on-device OCR). Bound and sanitise it; it is only ever indexed.
+			textContent = intel.SanitizeIndexText(textContent)
+		}
 		items = append(items, storage.TransferItem{
 			ID:             uuid.NewString(),
 			TransferID:     req.TransferID,
@@ -481,7 +488,7 @@ func (n *Node) handleTransferInit(w http.ResponseWriter, r *http.Request, peer s
 			ChunkBitmap:    make([]byte, (totalChunks+7)/8),
 			StagingPath:    stageFile,
 			MimeType:       im.MimeType,
-			TextContent:    im.TextContent,
+			TextContent:    textContent,
 			Status:         "pending",
 		})
 	}

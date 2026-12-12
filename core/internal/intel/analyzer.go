@@ -91,6 +91,27 @@ func IsExtractableTextFile(path string) bool {
 	}
 }
 
+// SanitizeIndexText bounds sender-provided searchable text (e.g. on-device OCR) to
+// MaxExtractedBytes, drops invalid UTF-8 and NUL/control bytes (keeping \n and \t),
+// and never splits a multi-byte rune. The result is only ever indexed, never executed.
+func SanitizeIndexText(s string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(min(len(s), MaxExtractedBytes))
+	for _, r := range s {
+		if r == utf8.RuneError || (r < 0x20 && r != '\n' && r != '\t') || r == 0x7f {
+			continue
+		}
+		if b.Len()+utf8.RuneLen(r) > MaxExtractedBytes {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
+}
+
 // ExtractTextFromFile safely reads up to MaxExtractedBytes of valid UTF-8 text from an allowlisted file.
 func ExtractTextFromFile(localPath string) string {
 	if localPath == "" || !IsExtractableTextFile(localPath) {

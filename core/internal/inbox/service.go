@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -105,7 +106,16 @@ func (s *Service) IngestTransfer(tr *storage.TransferRecord, mimeHints map[int]s
 				sha = it.SHA256Expected
 			}
 			extractedBody := intel.ExtractTextFromFile(it.FinalPath)
+			senderText := false
+			if extractedBody == "" && it.TextContent != "" {
+				// Sender-provided text layer (e.g. on-device OCR of a scanned PDF).
+				extractedBody = intel.SanitizeIndexText(it.TextContent)
+				senderText = extractedBody != ""
+			}
 			analysis := intel.AnalyzeText(filepath.Base(it.RelPath), extractedBody, kind)
+			if senderText && !slices.Contains(analysis.SuggestedTags, "scanned") {
+				analysis.SuggestedTags = append(analysis.SuggestedTags, "scanned")
+			}
 			item = storage.InboxItem{
 				ID:               uuid.NewString(),
 				Kind:             kind,
