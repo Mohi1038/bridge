@@ -8,7 +8,8 @@
 
 ## 1. Device Identity & TLS Binding
 
-Every Bridge node holds a persistent **Ed25519** keypair `(pk_id, sk_id)`:
+Every Bridge node holds a persistent keypair `(pk_id, sk_id)`:
+- **Desktop / Go Core:** **Ed25519** keypair; **Android:** hardware/platform **ECDSA P-256** keypair (`X509` SubjectPublicKeyInfo DER).
 - **Device ID:** `hex(SHA-256(pk_id))` (64-character lowercase hex).
 - **Certificate Binding:** Each node presents an X.509 certificate whose Subject Public Key is `pk_id` and whose Subject Alternative Name (SAN) contains `URI:bridge://<deviceId>`.
 - **Mutual Authentication (mTLS):** All transfer, status, and clipboard endpoints require a client certificate verified against the node's local `trusted_devices` store (`deviceId`, `certSha256`, `revoked == 0`).
@@ -53,7 +54,7 @@ bridge://pair?v=1&id=<deviceId>&name=<alias>&os=<os>&pk=<base64_ed25519>&cert=<c
 | `POST` | `/v1/pair/request` | TLS 1.3 + Rate Limit | Initiate QR, PIN, or SAS pairing |
 | `POST` | `/v1/transfers/init` | mTLS Trusted | Negotiate manifest or resume existing transfer |
 | `GET` | `/v1/transfers/{id}/status` | mTLS Trusted | Query committed chunk bitmaps per item |
-| `PUT` | `/v1/transfers/{id}/chunks/{itemIdx}/{chunkIdx}` | mTLS Trusted | Upload chunk with `X-Chunk-SHA256` verification |
+| `PUT` | `/v1/transfers/{id}/chunks/{itemIdx}/{chunkIdx}` | mTLS Trusted | Upload chunk with `X-Chunk-SHA256` verification (`202 Accepted` if still awaiting approval) |
 | `POST` | `/v1/transfers/{id}/commit` | mTLS Trusted | Verify full-file SHA-256 & promote atomically |
 | `POST` | `/v1/transfers/{id}/cancel` | mTLS Trusted | Abort active transfer and purge staging files |
 | `POST` | `/v1/clipboard` | mTLS Trusted + Permission | Push text/URL clipboard item |
