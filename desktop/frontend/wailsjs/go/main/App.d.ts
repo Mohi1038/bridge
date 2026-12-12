@@ -16,6 +16,8 @@ export function ConfirmPendingPairing(arg1:string):Promise<storage.TrustedDevice
 
 export function CreateInboxNote(arg1:string,arg2:string,arg3:Array<string>):Promise<storage.InboxItem>;
 
+export function DeleteAutomationRule(arg1:string):Promise<void>;
+
 export function DeleteDevice(arg1:string):Promise<void>;
 
 export function DismissHandoff(arg1:string):Promise<void>;
@@ -33,6 +35,10 @@ export function GetSettings():Promise<storage.Settings>;
 export function IsClipboardPaused():Promise<boolean>;
 
 export function ListAuditLogs(arg1:number):Promise<Array<storage.AuditLogEntry>>;
+
+export function ListAutomationRules():Promise<Array<storage.AutomationRule>>;
+
+export function ListAutomationRuns(arg1:number):Promise<Array<storage.AutomationRun>>;
 
 export function ListClipboardHistory(arg1:number):Promise<Array<storage.ClipboardEntry>>;
 
@@ -70,6 +76,8 @@ export function ReindexUniversalSearch():Promise<void>;
 
 export function RejectPendingPairing(arg1:string):Promise<void>;
 
+export function RespondAutomationRun(arg1:string,arg2:boolean):Promise<storage.AutomationRun>;
+
 export function RespondIncomingTransfer(arg1:string,arg2:boolean,arg3:string):Promise<storage.TransferRecord>;
 
 export function RestoreInboxItem(arg1:string):Promise<void>;
@@ -77,6 +85,8 @@ export function RestoreInboxItem(arg1:string):Promise<void>;
 export function ResumeTransfer(arg1:string):Promise<void>;
 
 export function RevokeDevice(arg1:string):Promise<void>;
+
+export function SaveAutomationRule(arg1:storage.AutomationRule):Promise<storage.AutomationRule>;
 
 export function SaveHandoffToInbox(arg1:string):Promise<storage.InboxItem>;
 
@@ -95,6 +105,8 @@ export function SendText(arg1:string,arg2:string):Promise<storage.TransferRecord
 export function SetClipboardPaused(arg1:boolean):Promise<void>;
 
 export function SetInboxArchived(arg1:string,arg2:boolean):Promise<void>;
+
+export function ToggleAutomationRule(arg1:string,arg2:boolean):Promise<void>;
 
 export function ToggleInboxPin(arg1:string,arg2:boolean):Promise<void>;
 

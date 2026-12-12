@@ -22,6 +22,10 @@ export function CreateInboxNote(arg1, arg2, arg3) {
   return window['go']['main']['App']['CreateInboxNote'](arg1, arg2, arg3);
 }
 
+export function DeleteAutomationRule(arg1) {
+  return window['go']['main']['App']['DeleteAutomationRule'](arg1);
+}
+
 export function DeleteDevice(arg1) {
   return window['go']['main']['App']['DeleteDevice'](arg1);
 }
@@ -56,6 +60,14 @@ export function IsClipboardPaused() {
 
 export function ListAuditLogs(arg1) {
   return window['go']['main']['App']['ListAuditLogs'](arg1);
+}
+
+export function ListAutomationRules() {
+  return window['go']['main']['App']['ListAutomationRules']();
+}
+
+export function ListAutomationRuns(arg1) {
+  return window['go']['main']['App']['ListAutomationRuns'](arg1);
 }
 
 export function ListClipboardHistory(arg1) {
@@ -130,6 +142,10 @@ export function RejectPendingPairing(arg1) {
   return window['go']['main']['App']['RejectPendingPairing'](arg1);
 }
 
+export function RespondAutomationRun(arg1, arg2) {
+  return window['go']['main']['App']['RespondAutomationRun'](arg1, arg2);
+}
+
 export function RespondIncomingTransfer(arg1, arg2, arg3) {
   return window['go']['main']['App']['RespondIncomingTransfer'](arg1, arg2, arg3);
 }
@@ -144,6 +160,10 @@ export function ResumeTransfer(arg1) {
 
 export function RevokeDevice(arg1) {
   return window['go']['main']['App']['RevokeDevice'](arg1);
+}
+
+export function SaveAutomationRule(arg1) {
+  return window['go']['main']['App']['SaveAutomationRule'](arg1);
 }
 
 export function SaveHandoffToInbox(arg1) {
@@ -180,6 +200,10 @@ export function SetClipboardPaused(arg1) {
 
 export function SetInboxArchived(arg1, arg2) {
   return window['go']['main']['App']['SetInboxArchived'](arg1, arg2);
+}
+
+export function ToggleAutomationRule(arg1, arg2) {
+  return window['go']['main']['App']['ToggleAutomationRule'](arg1, arg2);
 }
 
 export function ToggleInboxPin(arg1, arg2) {

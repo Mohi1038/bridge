@@ -245,3 +245,38 @@ export interface AnalysisResult {
   suggestedTags: string[];
   summary: string;
 }
+
+export type AutomationTrigger = 'inbox_added' | 'transfer_completed' | 'handoff_received' | 'clipboard_received';
+export type AutomationAction = 'add_tag' | 'pin_inbox' | 'move_to_subfolder' | 'save_to_inbox' | 'open_url';
+
+export interface AutomationRule {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  requireConfirm: boolean;
+  triggerType: AutomationTrigger | string;
+  condDeviceId: string;
+  condKind: string;
+  condContains: string;
+  condTag: string;
+  actionType: AutomationAction | string;
+  actionParam: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AutomationRun {
+  id: string;
+  ruleId: string;
+  ruleName: string;
+  triggerType: string;
+  targetId: string;
+  targetRef: string;
+  actionType: string;
+  actionParam: string;
+  status: 'success' | 'skipped' | 'pending_confirm' | 'rejected' | 'failed';
+  summary: string;
+  errorMsg?: string;
+  createdAt: number;
+}

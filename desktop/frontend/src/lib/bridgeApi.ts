@@ -1,6 +1,8 @@
 import type {
   AnalysisResult,
   AuditLogEntry,
+  AutomationRule,
+  AutomationRun,
   ClipboardEntry,
   DiagnosticReport,
   DiscoveredPeer,
@@ -101,6 +103,12 @@ export const bridgeApi = {
   reindexUniversalSearch: () => invoke<void>('ReindexUniversalSearch'),
   analyzeInboxItem: (id: string) => invoke<AnalysisResult>('AnalyzeInboxItem', id),
   findRelatedInboxItems: (id: string, limit = 5) => invoke<InboxItem[]>('FindRelatedInboxItems', id, limit),
+  listAutomationRules: () => invoke<AutomationRule[]>('ListAutomationRules'),
+  saveAutomationRule: (rule: AutomationRule) => invoke<AutomationRule>('SaveAutomationRule', rule),
+  toggleAutomationRule: (id: string, enabled: boolean) => invoke<void>('ToggleAutomationRule', id, enabled),
+  deleteAutomationRule: (id: string) => invoke<void>('DeleteAutomationRule', id),
+  listAutomationRuns: (limit = 50) => invoke<AutomationRun[]>('ListAutomationRuns', limit),
+  respondAutomationRun: (runID: string, approve: boolean) => invoke<AutomationRun | null>('RespondAutomationRun', runID, approve),
   openSafeURL: (rawUrl: string) => invoke<void>('OpenSafeURL', rawUrl),
   openTransferLocation: (targetPath: string) => invoke<void>('OpenTransferLocation', targetPath),
 };

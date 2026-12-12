@@ -282,6 +282,78 @@ export namespace storage {
 	        this.createdAt = source["createdAt"];
 	    }
 	}
+	export class AutomationRule {
+	    id: string;
+	    name: string;
+	    description: string;
+	    enabled: boolean;
+	    requireConfirm: boolean;
+	    triggerType: string;
+	    condDeviceId: string;
+	    condKind: string;
+	    condContains: string;
+	    condTag: string;
+	    actionType: string;
+	    actionParam: string;
+	    createdAt: number;
+	    updatedAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new AutomationRule(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.description = source["description"];
+	        this.enabled = source["enabled"];
+	        this.requireConfirm = source["requireConfirm"];
+	        this.triggerType = source["triggerType"];
+	        this.condDeviceId = source["condDeviceId"];
+	        this.condKind = source["condKind"];
+	        this.condContains = source["condContains"];
+	        this.condTag = source["condTag"];
+	        this.actionType = source["actionType"];
+	        this.actionParam = source["actionParam"];
+	        this.createdAt = source["createdAt"];
+	        this.updatedAt = source["updatedAt"];
+	    }
+	}
+	export class AutomationRun {
+	    id: string;
+	    ruleId: string;
+	    ruleName: string;
+	    triggerType: string;
+	    targetId: string;
+	    targetRef: string;
+	    actionType: string;
+	    actionParam: string;
+	    status: string;
+	    summary: string;
+	    errorMsg?: string;
+	    createdAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new AutomationRun(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.ruleId = source["ruleId"];
+	        this.ruleName = source["ruleName"];
+	        this.triggerType = source["triggerType"];
+	        this.targetId = source["targetId"];
+	        this.targetRef = source["targetRef"];
+	        this.actionType = source["actionType"];
+	        this.actionParam = source["actionParam"];
+	        this.status = source["status"];
+	        this.summary = source["summary"];
+	        this.errorMsg = source["errorMsg"];
+	        this.createdAt = source["createdAt"];
+	    }
+	}
 	export class ClipboardEntry {
 	    id: string;
 	    peerDeviceId: string;

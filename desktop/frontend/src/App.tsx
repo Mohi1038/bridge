@@ -24,7 +24,9 @@ import {
   Star,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
+import { AutomateView } from './components/AutomateView';
 import { BridgeLogo } from './components/BridgeLogo';
 import { CommandSearchDialog } from './components/CommandSearchDialog';
 import { HandoffView } from './components/HandoffView';
@@ -36,6 +38,8 @@ import { SettingsDialog } from './components/SettingsDialog';
 import { bridgeApi, isWailsRuntime } from './lib/bridgeApi';
 import { formatBytes, formatEta, formatRelativeTime, formatSpeed, osDisplay } from './lib/format';
 import type {
+  AutomationRule,
+  AutomationRun,
   ClipboardEntry,
   ConflictPolicy,
   DiscoveredPeer,
@@ -50,7 +54,7 @@ import type {
   TrustedDevice,
 } from './types';
 
-type NavSection = 'home' | 'inbox' | 'handoff' | 'transfers' | 'clipboard' | 'devices';
+type NavSection = 'home' | 'inbox' | 'handoff' | 'transfers' | 'clipboard' | 'devices' | 'automate';
 
 const DEFAULT_SETTINGS: Settings = {
   deviceName: 'MacBook',
@@ -91,6 +95,8 @@ export function App() {
   const [inboxDevice, setInboxDevice] = useState('');
   const [inboxQuery, setInboxQuery] = useState('');
   const [handoffs, setHandoffs] = useState<HandoffPackage[]>([]);
+  const [automationRules, setAutomationRules] = useState<AutomationRule[]>([]);
+  const [automationRuns, setAutomationRuns] = useState<AutomationRun[]>([]);
   const [searchOpen, setSearchOpen] = useState(false);
 
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
@@ -147,10 +153,24 @@ export function App() {
     }
   }, []);
 
+  const refreshAutomate = useCallback(async () => {
+    if (!isWailsRuntime()) return;
+    try {
+      const [rules, runs] = await Promise.all([
+        bridgeApi.listAutomationRules(),
+        bridgeApi.listAutomationRuns(50),
+      ]);
+      setAutomationRules(rules ?? []);
+      setAutomationRuns(runs ?? []);
+    } catch {
+      // Ignore transient errors.
+    }
+  }, []);
+
   const refreshAll = useCallback(async () => {
     if (!isWailsRuntime()) return;
     try {
-      const [id, cfg, trusted, peers, pending, trs, clipHist, paused, filteredInbox, homeInbox, hList] = await Promise.all([
+      const [id, cfg, trusted, peers, pending, trs, clipHist, paused, filteredInbox, homeInbox, hList, rulesList, runsList] = await Promise.all([
         bridgeApi.getIdentity(),
         bridgeApi.getSettings(),
         bridgeApi.listTrustedDevices(false),
@@ -168,6 +188,8 @@ export function App() {
         }),
         bridgeApi.listInboxItems({ view: 'all', limit: 3 }),
         bridgeApi.listHandoffs('all', 100),
+        bridgeApi.listAutomationRules(),
+        bridgeApi.listAutomationRuns(50),
       ]);
       setIdentity(id);
       setSettings(cfg);
@@ -180,6 +202,8 @@ export function App() {
       setInboxItems(filteredInbox ?? []);
       setRecentInbox(homeInbox ?? []);
       setHandoffs(hList ?? []);
+      setAutomationRules(rulesList ?? []);
+      setAutomationRuns(runsList ?? []);
 
       if (!selectedDeviceId && trusted && trusted.length > 0) {
         setSelectedDeviceId(trusted[0].deviceId);
@@ -259,6 +283,18 @@ export function App() {
       rt.EventsOn('handoff:updated', () => {
         void refreshHandoffs();
       }),
+      rt.EventsOn('automation:run', () => {
+        void refreshAutomate();
+      }),
+      rt.EventsOn('automation:confirm', () => {
+        void refreshAutomate();
+        setAnnouncement('Automation rule requires your confirmation.');
+      }),
+      rt.EventsOn('automation:open_url', (data) => {
+        if (typeof data === 'string' && data) {
+          void bridgeApi.openSafeURL(data);
+        }
+      }),
     ];
 
     if (rt.OnFileDrop) {
@@ -282,7 +318,7 @@ export function App() {
     return () => {
       for (const off of unsubs) off?.();
     };
-  }, [refreshAll, refreshHandoffs, refreshInbox, selectedDeviceId, trustedDevices]);
+  }, [refreshAll, refreshAutomate, refreshHandoffs, refreshInbox, selectedDeviceId, trustedDevices]);
 
   // Global keyboard shortcuts.
   useEffect(() => {
@@ -294,6 +330,7 @@ export function App() {
       else if (e.key === '4') { e.preventDefault(); setSection('transfers'); }
       else if (e.key === '5') { e.preventDefault(); setSection('clipboard'); }
       else if (e.key === '6') { e.preventDefault(); setSection('devices'); }
+      else if (e.key === '7') { e.preventDefault(); setSection('automate'); }
       else if (e.key === ',') { e.preventDefault(); setSettingsOpen(true); }
       else if (e.key.toLowerCase() === 'k') { e.preventDefault(); setSearchOpen((prev) => !prev); }
     };
@@ -435,6 +472,11 @@ export function App() {
     [handoffs],
   );
 
+  const pendingConfirmCount = useMemo(
+    () => automationRuns.filter((r) => r.status === 'pending_confirm').length,
+    [automationRuns],
+  );
+
   const navItems: { id: NavSection; label: string; icon: typeof Home; badge?: number }[] = [
     { id: 'home', label: 'Home', icon: Home },
     { id: 'inbox', label: 'Inbox', icon: Inbox, badge: recentInbox.length },
@@ -442,6 +484,7 @@ export function App() {
     { id: 'transfers', label: 'Transfers', icon: FileUp, badge: activeTransfers.length },
     { id: 'clipboard', label: 'Clipboard', icon: ClipboardIcon },
     { id: 'devices', label: 'Devices', icon: Laptop, badge: pendingPairings.length },
+    { id: 'automate', label: 'Automate', icon: Zap, badge: pendingConfirmCount },
   ];
 
   const handleSelectSearchHit = (hit: SearchResult) => {
@@ -913,6 +956,32 @@ export function App() {
               onDismiss={async (id) => {
                 await bridgeApi.dismissHandoff(id);
                 await refreshHandoffs();
+              }}
+            />
+          )}
+
+          {/* AUTOMATE VIEW */}
+          {section === 'automate' && (
+            <AutomateView
+              rules={automationRules}
+              runs={automationRuns}
+              devices={trustedDevices}
+              onSaveRule={async (rule) => {
+                await bridgeApi.saveAutomationRule(rule);
+                await refreshAutomate();
+              }}
+              onToggleRule={async (id, enabled) => {
+                await bridgeApi.toggleAutomationRule(id, enabled);
+                await refreshAutomate();
+              }}
+              onDeleteRule={async (id) => {
+                await bridgeApi.deleteAutomationRule(id);
+                await refreshAutomate();
+              }}
+              onRespondRun={async (runId, approve) => {
+                await bridgeApi.respondAutomationRun(runId, approve);
+                await refreshAutomate();
+                await refreshInbox();
               }}
             />
           )}

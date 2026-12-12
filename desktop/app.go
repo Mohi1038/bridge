@@ -173,6 +173,36 @@ func (a *App) FindRelatedInboxItems(id string, limit int) ([]bridge.InboxItem, e
 	return a.engine.FindRelatedInboxItems(id, limit)
 }
 
+func (a *App) ListAutomationRules() ([]bridge.AutomationRule, error) {
+	if a.engine == nil {
+		return nil, fmt.Errorf("engine not initialized")
+	}
+	return a.engine.ListAutomationRules()
+}
+
+func (a *App) SaveAutomationRule(rule bridge.AutomationRule) (bridge.AutomationRule, error) {
+	return a.engine.SaveAutomationRule(rule)
+}
+
+func (a *App) ToggleAutomationRule(id string, enabled bool) error {
+	return a.engine.ToggleAutomationRule(id, enabled)
+}
+
+func (a *App) DeleteAutomationRule(id string) error {
+	return a.engine.DeleteAutomationRule(id)
+}
+
+func (a *App) ListAutomationRuns(limit int) ([]bridge.AutomationRun, error) {
+	if a.engine == nil {
+		return nil, fmt.Errorf("engine not initialized")
+	}
+	return a.engine.ListAutomationRuns(limit)
+}
+
+func (a *App) RespondAutomationRun(runID string, approve bool) (*bridge.AutomationRun, error) {
+	return a.engine.RespondAutomationRun(runID, approve)
+}
+
 func (a *App) OpenSafeURL(rawURL string) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
