@@ -58,6 +58,7 @@ bridge://pair?v=1&id=<deviceId>&name=<alias>&os=<os>&pk=<base64_ed25519>&cert=<c
 | `POST` | `/v1/transfers/{id}/commit` | mTLS Trusted | Verify full-file SHA-256 & promote atomically |
 | `POST` | `/v1/transfers/{id}/cancel` | mTLS Trusted | Abort active transfer and purge staging files |
 | `POST` | `/v1/clipboard` | mTLS Trusted + Permission | Push text/URL clipboard item |
+| `POST` | `/v1/handoff` | mTLS Trusted | Send structured Handoff package (strict `http`/`https` URL allowlist) |
 | `GET` | `/v1/ws` | mTLS Trusted | Live control channel |
 
 ---
