@@ -20,6 +20,7 @@ import (
 	"github.com/bridge-connect/bridge/core/internal/clipboard"
 	"github.com/bridge-connect/bridge/core/internal/crypto"
 	"github.com/bridge-connect/bridge/core/internal/discovery"
+	"github.com/bridge-connect/bridge/core/internal/handoff"
 	"github.com/bridge-connect/bridge/core/internal/inbox"
 	"github.com/bridge-connect/bridge/core/internal/pairing"
 	"github.com/bridge-connect/bridge/core/internal/storage"
@@ -56,6 +57,7 @@ type Node struct {
 	pairing      *pairing.Manager
 	clipboard    *clipboard.Manager
 	inbox        *inbox.Service
+	handoff      *handoff.Service
 	getSettings  func() storage.Settings
 	osName       string
 	listener     net.Listener
@@ -77,6 +79,7 @@ func NewNode(
 	pairMgr *pairing.Manager,
 	clipMgr *clipboard.Manager,
 	inboxSvc *inbox.Service,
+	handoffSvc *handoff.Service,
 	stagingDir string,
 	osName string,
 	getSettings func() storage.Settings,
@@ -88,6 +91,7 @@ func NewNode(
 		pairing:      pairMgr,
 		clipboard:    clipMgr,
 		inbox:        inboxSvc,
+		handoff:      handoffSvc,
 		getSettings:  getSettings,
 		osName:       osName,
 		stagingDir:   stagingDir,
@@ -120,6 +124,7 @@ func (n *Node) Start(listenAddr string) error {
 	mux.HandleFunc("POST /v1/transfers/{id}/commit", n.requireTrustedPeer(n.handleCommitTransfer))
 	mux.HandleFunc("POST /v1/transfers/{id}/cancel", n.requireTrustedPeer(n.handlePeerCancel))
 	mux.HandleFunc("POST /v1/clipboard", n.requireTrustedPeer(n.handleClipboardPush))
+	mux.HandleFunc("POST /v1/handoff", n.requireTrustedPeer(n.handleHandoffPush))
 	mux.HandleFunc("GET /v1/ws", n.requireTrustedPeer(n.handleWebSocket))
 
 	srv := &http.Server{
@@ -672,6 +677,27 @@ func (n *Node) handleClipboardPush(w http.ResponseWriter, r *http.Request, peer 
 	writeJSON(w, http.StatusOK, entry)
 }
 
+func (n *Node) handleHandoffPush(w http.ResponseWriter, r *http.Request, peer storage.TrustedDevice) {
+	if n.handoff == nil {
+		writeJSONError(w, http.StatusNotImplemented, "handoff service unavailable")
+		return
+	}
+	var pkg storage.HandoffPackage
+	if err := decodeJSONLimited(r.Body, &pkg); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	pkg.SourceDeviceID = peer.DeviceID
+	pkg.SourceDeviceName = peer.Name
+	saved, err := n.handoff.AcceptIncoming(pkg)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	n.emit(Event{Type: "handoff:received", Payload: saved})
+	writeJSON(w, http.StatusOK, saved)
+}
+
 func (n *Node) handleWebSocket(w http.ResponseWriter, r *http.Request, peer storage.TrustedDevice) {
 	ws, err := websocket.Accept(w, r, nil)
 	if err != nil {
@@ -1037,6 +1063,29 @@ func (n *Node) PushClipboard(ctx context.Context, peer storage.TrustedDevice, ad
 		return storage.ClipboardEntry{}, fmt.Errorf("clipboard push rejected (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
 	return n.clipboard.RecordLocalSent(peer.DeviceID, peer.Name, content)
+}
+
+// SendHandoff transmits a validated HandoffPackage over pinned mTLS to a paired peer.
+func (n *Node) SendHandoff(ctx context.Context, peer storage.TrustedDevice, addr string, pkg storage.HandoffPackage) (storage.HandoffPackage, error) {
+	raw, err := json.Marshal(pkg)
+	if err != nil {
+		return storage.HandoffPackage{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+addr+"/v1/handoff", bytes.NewReader(raw))
+	if err != nil {
+		return storage.HandoffPackage{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := n.clientForPeer(peer).Do(req)
+	if err != nil {
+		return storage.HandoffPackage{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return storage.HandoffPackage{}, fmt.Errorf("handoff rejected (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	return pkg, nil
 }
 
 func (n *Node) sendInitAndCommitText(ctx context.Context, tr *storage.TransferRecord, peer storage.TrustedDevice) error {

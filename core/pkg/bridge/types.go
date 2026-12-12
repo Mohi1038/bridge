@@ -25,4 +25,7 @@ type (
 	AuditLogEntry    = storage.AuditLogEntry
 	InboxItem        = storage.InboxItem
 	InboxFilter      = storage.InboxFilter
+	HandoffPackage   = storage.HandoffPackage
+	SearchQuery      = storage.SearchQuery
+	SearchResult     = storage.SearchResult
 )

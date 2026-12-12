@@ -366,6 +366,26 @@ func TestEngineBroadcastClipboardAuditAndPendingApproval(t *testing.T) {
 	if len(urlInbox) < 1 || urlInbox[0].Body != "https://bridge.local/article" {
 		t.Fatalf("expected URL text transfer in Inbox, got %+v", urlInbox)
 	}
+
+	// Verify Handoff E2E transmission, unsafe URL rejection, SaveToInbox, and Universal Search (FTS5).
+	if _, err := tx.SendHandoff(ctx, rx.Identity().DeviceID, "url", "Evil", "javascript:alert(1)", "", "", "", nil); err == nil {
+		t.Fatalf("expected SendHandoff to block javascript: scheme")
+	}
+	sentPkg, err := tx.SendHandoff(ctx, rx.Identity().DeviceID, "url", "Continue Spec Review", "https://bridge.local/spec-v3", "FTS5 indexed search", "Finish desktop UI", "", []string{"spec"})
+	if err != nil {
+		t.Fatalf("SendHandoff: %v", err)
+	}
+	rxHandoffs, err := rx.ListHandoffs("active", 10)
+	if err != nil || len(rxHandoffs) != 1 || rxHandoffs[0].Title != sentPkg.Title {
+		t.Fatalf("expected received handoff on rx, got %+v err=%v", rxHandoffs, err)
+	}
+	if _, err := rx.SaveHandoffToInbox(rxHandoffs[0].ID); err != nil {
+		t.Fatalf("SaveHandoffToInbox: %v", err)
+	}
+	ftsHits, err := rx.SearchUniversal(storage.SearchQuery{Query: "FTS5 indexed"})
+	if err != nil || len(ftsHits) == 0 {
+		t.Fatalf("expected Universal Search FTS5 hit, got len=%d err=%v", len(ftsHits), err)
+	}
 }
 
 func TestEngineRestartRecoveryAndPortRebind(t *testing.T) {

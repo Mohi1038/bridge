@@ -163,6 +163,48 @@ type InboxFilter struct {
 	Limit    int    `json:"limit"`
 }
 
+// HandoffPackage carries rich cross-device continuation context (browser tab, document, excerpt, note).
+type HandoffPackage struct {
+	ID                  string   `json:"id"`
+	Direction           string   `json:"direction"`   // "send" | "receive"
+	ContentType         string   `json:"contentType"` // "url" | "document" | "context"
+	SourceDeviceID      string   `json:"sourceDeviceId"`
+	SourceDeviceName    string   `json:"sourceDeviceName"`
+	DestinationDeviceID string   `json:"destinationDeviceId"`
+	Title               string   `json:"title"`
+	URL                 string   `json:"url"`
+	SelectedText        string   `json:"selectedText"`
+	Note                string   `json:"note"`
+	FileRef             string   `json:"fileRef"`
+	Tags                []string `json:"tags"`
+	Status              string   `json:"status"` // "active" | "opened" | "dismissed"
+	CreatedAt           int64    `json:"createdAt"`
+	UpdatedAt           int64    `json:"updatedAt"`
+}
+
+// SearchQuery filters queries against the local FTS5 universal search index.
+type SearchQuery struct {
+	Query      string `json:"query"`
+	SourceType string `json:"sourceType"` // "" | "all" | "inbox" | "handoff" | "transfer" | "clipboard" | "device"
+	DeviceID   string `json:"deviceId"`
+	Limit      int    `json:"limit"`
+}
+
+// SearchResult is one ranked hit returned by Universal Search.
+type SearchResult struct {
+	ID         string  `json:"id"`
+	SourceType string  `json:"sourceType"` // "inbox" | "handoff" | "transfer" | "clipboard" | "device"
+	Kind       string  `json:"kind"`
+	Title      string  `json:"title"`
+	Snippet    string  `json:"snippet"`
+	DeviceID   string  `json:"deviceId"`
+	DeviceName string  `json:"deviceName"`
+	Tags       string  `json:"tags"`
+	TargetRef  string  `json:"targetRef"`
+	CreatedAt  int64   `json:"createdAt"`
+	Score      float64 `json:"score"`
+}
+
 // Store wraps SQLite persistence with WAL mode and strict foreign keys.
 type Store struct {
 	db *sql.DB
@@ -323,6 +365,43 @@ CREATE INDEX IF NOT EXISTS idx_inbox_created ON inbox_items(pinned DESC, updated
 CREATE INDEX IF NOT EXISTS idx_inbox_state ON inbox_items(deleted_at, archived);
 CREATE INDEX IF NOT EXISTS idx_inbox_sha256 ON inbox_items(sha256);`,
 		},
+		{
+			version: 4,
+			sql: `
+CREATE TABLE IF NOT EXISTS handoffs (
+	id TEXT PRIMARY KEY,
+	direction TEXT NOT NULL,
+	content_type TEXT NOT NULL,
+	source_device_id TEXT NOT NULL DEFAULT '',
+	source_device_name TEXT NOT NULL DEFAULT '',
+	destination_device_id TEXT NOT NULL DEFAULT '',
+	title TEXT NOT NULL,
+	url TEXT NOT NULL DEFAULT '',
+	selected_text TEXT NOT NULL DEFAULT '',
+	note TEXT NOT NULL DEFAULT '',
+	file_ref TEXT NOT NULL DEFAULT '',
+	tags_json TEXT NOT NULL DEFAULT '[]',
+	status TEXT NOT NULL DEFAULT 'active',
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_handoffs_updated ON handoffs(updated_at DESC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS universal_fts USING fts5(
+	doc_id UNINDEXED,
+	source_type UNINDEXED,
+	kind UNINDEXED,
+	device_id UNINDEXED,
+	target_ref UNINDEXED,
+	created_at UNINDEXED,
+	title,
+	body,
+	tags,
+	device_name,
+	tokenize='unicode61 remove_diacritics 2'
+);`,
+		},
 	}
 
 	for _, m := range migrations {
@@ -403,7 +482,15 @@ ON CONFLICT(device_id) DO UPDATE SET
 		boolToInt(d.Favorite), boolToInt(d.AutoAccept), boolToInt(d.AllowClipboard),
 		boolToInt(d.Revoked), d.PairedAt, d.LastSeenAt,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if !d.Revoked {
+		_ = s.upsertFTSEntry(s.db, "device:"+d.DeviceID, "device", d.OS, d.DeviceID, d.DeviceID, d.LastSeenAt, d.Name, d.OS+" "+d.LastIP, "device", d.Name)
+	} else {
+		_ = s.deleteFTSEntry(s.db, "device:"+d.DeviceID)
+	}
+	return nil
 }
 
 // GetTrustedDevice retrieves a device by ID.
@@ -452,14 +539,20 @@ FROM trusted_devices`
 
 // RevokeDevice marks a paired device as revoked so future mTLS requests are rejected immediately.
 func (s *Store) RevokeDevice(deviceID string) error {
-	_, err := s.db.Exec(`UPDATE trusted_devices SET revoked = 1, auto_accept = 0, allow_clipboard = 0 WHERE device_id = ?`, deviceID)
-	return err
+	if _, err := s.db.Exec(`UPDATE trusted_devices SET revoked = 1, auto_accept = 0, allow_clipboard = 0 WHERE device_id = ?`, deviceID); err != nil {
+		return err
+	}
+	_ = s.deleteFTSEntry(s.db, "device:"+deviceID)
+	return nil
 }
 
 // DeleteDevice permanently removes a device record.
 func (s *Store) DeleteDevice(deviceID string) error {
-	_, err := s.db.Exec(`DELETE FROM trusted_devices WHERE device_id = ?`, deviceID)
-	return err
+	if _, err := s.db.Exec(`DELETE FROM trusted_devices WHERE device_id = ?`, deviceID); err != nil {
+		return err
+	}
+	_ = s.deleteFTSEntry(s.db, "device:"+deviceID)
+	return nil
 }
 
 // CreateTransfer persists a new transfer record and all its items atomically.
@@ -501,7 +594,11 @@ INSERT INTO transfer_items(
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.syncTransferFTS(tr)
+	return nil
 }
 
 // GetTransfer retrieves a transfer and its items.
@@ -718,6 +815,7 @@ VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
 	if err != nil {
 		return err
 	}
+	_ = s.upsertFTSEntry(tx, "clipboard:"+entry.ID, "clipboard", entry.ContentType, entry.PeerDeviceID, entry.Content, entry.CreatedAt, firstLineText(entry.Content, "Clipboard item"), entry.Content, entry.ContentType, entry.PeerName)
 	return tx.Commit()
 }
 
@@ -857,7 +955,19 @@ ON CONFLICT(id) DO UPDATE SET
 		item.SourceDeviceID, item.SourceDeviceName, item.SourceApp, item.TransferID, string(tagsJSON),
 		boolToInt(item.Pinned), boolToInt(item.Archived), item.DeletedAt, item.CreatedAt, item.UpdatedAt,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if item.DeletedAt > 0 {
+		_ = s.deleteFTSEntry(s.db, "inbox:"+item.ID)
+	} else {
+		targetRef := item.Body
+		if targetRef == "" {
+			targetRef = item.LocalPath
+		}
+		_ = s.upsertFTSEntry(s.db, "inbox:"+item.ID, "inbox", item.Kind, item.SourceDeviceID, targetRef, item.UpdatedAt, item.Title, strings.TrimSpace(item.Body+"\n"+item.RelPath+"\n"+item.LocalPath), strings.Join(tags, " "), item.SourceDeviceName)
+	}
+	return nil
 }
 
 // GetInboxItem returns a single inbox item by ID.
@@ -997,27 +1107,43 @@ func (s *Store) UpdateInboxTags(id string, tags []string) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`UPDATE inbox_items SET tags_json = ?, updated_at = ? WHERE id = ?`, string(raw), time.Now().UnixMilli(), id)
-	return err
+	if _, err := s.db.Exec(`UPDATE inbox_items SET tags_json = ?, updated_at = ? WHERE id = ?`, string(raw), time.Now().UnixMilli(), id); err != nil {
+		return err
+	}
+	if it, err := s.GetInboxItem(id); err == nil && it != nil && it.DeletedAt == 0 {
+		_ = s.UpsertInboxItem(*it)
+	}
+	return nil
 }
 
 // SoftDeleteInboxItem moves an inbox item into Trash.
 func (s *Store) SoftDeleteInboxItem(id string) error {
 	now := time.Now().UnixMilli()
-	_, err := s.db.Exec(`UPDATE inbox_items SET deleted_at = ?, pinned = 0, updated_at = ? WHERE id = ?`, now, now, id)
-	return err
+	if _, err := s.db.Exec(`UPDATE inbox_items SET deleted_at = ?, pinned = 0, updated_at = ? WHERE id = ?`, now, now, id); err != nil {
+		return err
+	}
+	_ = s.deleteFTSEntry(s.db, "inbox:"+id)
+	return nil
 }
 
 // RestoreInboxItem restores an item from Trash.
 func (s *Store) RestoreInboxItem(id string) error {
-	_, err := s.db.Exec(`UPDATE inbox_items SET deleted_at = 0, archived = 0, updated_at = ? WHERE id = ?`, time.Now().UnixMilli(), id)
-	return err
+	if _, err := s.db.Exec(`UPDATE inbox_items SET deleted_at = 0, archived = 0, updated_at = ? WHERE id = ?`, time.Now().UnixMilli(), id); err != nil {
+		return err
+	}
+	if it, err := s.GetInboxItem(id); err == nil && it != nil {
+		_ = s.UpsertInboxItem(*it)
+	}
+	return nil
 }
 
 // DeleteInboxItemPermanent permanently removes an item from SQLite.
 func (s *Store) DeleteInboxItemPermanent(id string) error {
-	_, err := s.db.Exec(`DELETE FROM inbox_items WHERE id = ?`, id)
-	return err
+	if _, err := s.db.Exec(`DELETE FROM inbox_items WHERE id = ?`, id); err != nil {
+		return err
+	}
+	_ = s.deleteFTSEntry(s.db, "inbox:"+id)
+	return nil
 }
 
 // PurgeDeletedInboxOlderThan permanently removes trashed items older than cutoffUnixMs (or all if cutoffUnixMs <= 0).
@@ -1082,4 +1208,320 @@ func boolToInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// UpsertHandoff saves or updates a HandoffPackage and synchronizes universal_fts.
+func (s *Store) UpsertHandoff(h HandoffPackage) error {
+	tags := h.Tags
+	if tags == nil {
+		tags = []string{}
+	}
+	tagsJSON, err := json.Marshal(tags)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`
+INSERT INTO handoffs(
+	id, direction, content_type, source_device_id, source_device_name, destination_device_id,
+	title, url, selected_text, note, file_ref, tags_json, status, created_at, updated_at
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+	status = excluded.status,
+	title = excluded.title,
+	url = excluded.url,
+	selected_text = excluded.selected_text,
+	note = excluded.note,
+	file_ref = excluded.file_ref,
+	tags_json = excluded.tags_json,
+	updated_at = excluded.updated_at`,
+		h.ID, h.Direction, h.ContentType, h.SourceDeviceID, h.SourceDeviceName, h.DestinationDeviceID,
+		h.Title, h.URL, h.SelectedText, h.Note, h.FileRef, string(tagsJSON), h.Status, h.CreatedAt, h.UpdatedAt,
+	)
+	if err != nil {
+		return err
+	}
+	if h.Status == "dismissed" {
+		_ = s.deleteFTSEntry(s.db, "handoff:"+h.ID)
+	} else {
+		targetRef := h.URL
+		if targetRef == "" {
+			targetRef = h.FileRef
+		}
+		body := strings.TrimSpace(strings.Join([]string{h.URL, h.SelectedText, h.Note, h.FileRef}, "\n"))
+		_ = s.upsertFTSEntry(s.db, "handoff:"+h.ID, "handoff", h.ContentType, h.SourceDeviceID, targetRef, h.UpdatedAt, h.Title, body, strings.Join(tags, " "), h.SourceDeviceName)
+	}
+	return nil
+}
+
+// GetHandoff loads a single handoff package by ID.
+func (s *Store) GetHandoff(id string) (*HandoffPackage, error) {
+	row := s.db.QueryRow(`
+SELECT id, direction, content_type, source_device_id, source_device_name, destination_device_id,
+	title, url, selected_text, note, file_ref, tags_json, status, created_at, updated_at
+FROM handoffs WHERE id = ?`, id)
+	h, err := scanHandoff(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &h, nil
+}
+
+// ListHandoffs lists handoff packages newest-updated first, optionally filtered by status.
+func (s *Store) ListHandoffs(status string, limit int) ([]HandoffPackage, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	q := `
+SELECT id, direction, content_type, source_device_id, source_device_name, destination_device_id,
+	title, url, selected_text, note, file_ref, tags_json, status, created_at, updated_at
+FROM handoffs`
+	var args []any
+	if status != "" && status != "all" {
+		q += ` WHERE status = ?`
+		args = append(args, status)
+	} else {
+		q += ` WHERE status != 'dismissed'`
+	}
+	q += ` ORDER BY updated_at DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []HandoffPackage
+	for rows.Next() {
+		h, err := scanHandoff(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// UpdateHandoffStatus updates status ("active" | "opened" | "dismissed") cleanly.
+func (s *Store) UpdateHandoffStatus(id, status string) error {
+	if _, err := s.db.Exec(`UPDATE handoffs SET status = ?, updated_at = ? WHERE id = ?`, status, time.Now().UnixMilli(), id); err != nil {
+		return err
+	}
+	if status == "dismissed" {
+		_ = s.deleteFTSEntry(s.db, "handoff:"+id)
+	}
+	return nil
+}
+
+func scanHandoff(s scanner) (HandoffPackage, error) {
+	var h HandoffPackage
+	var tagsRaw string
+	err := s.Scan(
+		&h.ID, &h.Direction, &h.ContentType, &h.SourceDeviceID, &h.SourceDeviceName, &h.DestinationDeviceID,
+		&h.Title, &h.URL, &h.SelectedText, &h.Note, &h.FileRef, &tagsRaw, &h.Status, &h.CreatedAt, &h.UpdatedAt,
+	)
+	if err != nil {
+		return h, err
+	}
+	_ = json.Unmarshal([]byte(tagsRaw), &h.Tags)
+	if h.Tags == nil {
+		h.Tags = []string{}
+	}
+	return h, nil
+}
+
+type sqlExecer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+func (s *Store) deleteFTSEntry(ex sqlExecer, docID string) error {
+	_, err := ex.Exec(`DELETE FROM universal_fts WHERE doc_id = ?`, docID)
+	return err
+}
+
+func (s *Store) upsertFTSEntry(ex sqlExecer, docID, sourceType, kind, deviceID, targetRef string, createdAt int64, title, body, tags, deviceName string) error {
+	if _, err := ex.Exec(`DELETE FROM universal_fts WHERE doc_id = ?`, docID); err != nil {
+		return err
+	}
+	_, err := ex.Exec(`
+INSERT INTO universal_fts(doc_id, source_type, kind, device_id, target_ref, created_at, title, body, tags, device_name)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		docID, sourceType, kind, deviceID, targetRef, createdAt, title, body, tags, deviceName,
+	)
+	return err
+}
+
+func (s *Store) syncTransferFTS(tr TransferRecord) {
+	names := make([]string, 0, len(tr.Items))
+	bodies := make([]string, 0, len(tr.Items))
+	targetRef := ""
+	for _, it := range tr.Items {
+		names = append(names, it.RelPath)
+		if it.FinalPath != "" && targetRef == "" {
+			targetRef = it.FinalPath
+		}
+		if it.TextContent != "" {
+			bodies = append(bodies, it.TextContent)
+		} else {
+			bodies = append(bodies, it.RelPath)
+		}
+	}
+	title := fmt.Sprintf("%s %s (%d item)", tr.Direction, tr.PeerName, tr.TotalFiles)
+	if len(names) > 0 && names[0] != "" {
+		title = names[0]
+		if len(names) > 1 {
+			title = fmt.Sprintf("%s +%d", names[0], len(names)-1)
+		}
+	}
+	_ = s.upsertFTSEntry(s.db, "transfer:"+tr.ID, "transfer", tr.Kind, tr.PeerDeviceID, targetRef, tr.CreatedAt, title, strings.Join(bodies, "\n"), string(tr.Status), tr.PeerName)
+}
+
+// ReindexUniversalFTS rebuilds the FTS5 universal_fts index from persistent SQLite tables.
+func (s *Store) ReindexUniversalFTS() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`DELETE FROM universal_fts`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+INSERT INTO universal_fts(doc_id, source_type, kind, device_id, target_ref, created_at, title, body, tags, device_name)
+SELECT 'inbox:' || id, 'inbox', kind, source_device_id,
+	CASE WHEN body != '' THEN body ELSE local_path END,
+	updated_at, title, TRIM(body || char(10) || rel_path || char(10) || local_path), tags_json, source_device_name
+FROM inbox_items WHERE deleted_at = 0`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+INSERT INTO universal_fts(doc_id, source_type, kind, device_id, target_ref, created_at, title, body, tags, device_name)
+SELECT 'handoff:' || id, 'handoff', content_type, source_device_id,
+	CASE WHEN url != '' THEN url ELSE file_ref END,
+	updated_at, title, TRIM(url || char(10) || selected_text || char(10) || note || char(10) || file_ref), tags_json, source_device_name
+FROM handoffs WHERE status != 'dismissed'`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+INSERT INTO universal_fts(doc_id, source_type, kind, device_id, target_ref, created_at, title, body, tags, device_name)
+SELECT 'clipboard:' || id, 'clipboard', content_type, peer_device_id, content, created_at,
+	substr(content, 1, 72), content, content_type, peer_name
+FROM clipboard_history`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+INSERT INTO universal_fts(doc_id, source_type, kind, device_id, target_ref, created_at, title, body, tags, device_name)
+SELECT 'device:' || device_id, 'device', os, device_id, device_id, last_seen_at, name, os || ' ' || last_ip, 'device', name
+FROM trusted_devices WHERE revoked = 0`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+INSERT INTO universal_fts(doc_id, source_type, kind, device_id, target_ref, created_at, title, body, tags, device_name)
+SELECT 'transfer:' || t.id, 'transfer', t.kind, t.peer_device_id,
+	COALESCE((SELECT final_path FROM transfer_items WHERE transfer_id = t.id AND final_path != '' LIMIT 1), ''),
+	t.created_at,
+	COALESCE((SELECT rel_path FROM transfer_items WHERE transfer_id = t.id LIMIT 1), t.peer_name),
+	COALESCE((SELECT group_concat(rel_path || ' ' || text_content, char(10)) FROM transfer_items WHERE transfer_id = t.id), ''),
+	t.status, t.peer_name
+FROM transfers t`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// SearchUniversalFTS queries universal_fts using tokenized FTS5 MATCH (with recent fallback when empty).
+func (s *Store) SearchUniversalFTS(q SearchQuery) ([]SearchResult, error) {
+	if q.Limit <= 0 {
+		q.Limit = 40
+	}
+	var clauses []string
+	var args []any
+
+	ftsExpr := buildFTSMatchQuery(q.Query)
+	orderExpr := `created_at DESC`
+	scoreSelect := `0.0`
+	if ftsExpr != "" {
+		clauses = append(clauses, `universal_fts MATCH ?`)
+		args = append(args, ftsExpr)
+		scoreSelect = `-bm25(universal_fts, 2.5, 1.0, 1.5, 0.8)`
+		orderExpr = `bm25(universal_fts, 2.5, 1.0, 1.5, 0.8) ASC, created_at DESC`
+	}
+	if q.SourceType != "" && q.SourceType != "all" {
+		clauses = append(clauses, `source_type = ?`)
+		args = append(args, q.SourceType)
+	}
+	if q.DeviceID != "" {
+		clauses = append(clauses, `device_id = ?`)
+		args = append(args, q.DeviceID)
+	}
+
+	whereSQL := ""
+	if len(clauses) > 0 {
+		whereSQL = ` WHERE ` + strings.Join(clauses, ` AND `)
+	}
+	sqlStr := fmt.Sprintf(`
+SELECT doc_id, source_type, kind, title, substr(body, 1, 160), device_id, device_name, tags, target_ref, created_at, %s
+FROM universal_fts%s ORDER BY %s LIMIT ?`, scoreSelect, whereSQL, orderExpr)
+	args = append(args, q.Limit)
+
+	rows, err := s.db.Query(sqlStr, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []SearchResult
+	for rows.Next() {
+		var r SearchResult
+		var docID string
+		if err := rows.Scan(&docID, &r.SourceType, &r.Kind, &r.Title, &r.Snippet, &r.DeviceID, &r.DeviceName, &r.Tags, &r.TargetRef, &r.CreatedAt, &r.Score); err != nil {
+			return nil, err
+		}
+		if _, idPart, ok := strings.Cut(docID, ":"); ok {
+			r.ID = idPart
+		} else {
+			r.ID = docID
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// buildFTSMatchQuery sanitizes arbitrary user input into safe FTS5 prefix tokens.
+func buildFTSMatchQuery(raw string) string {
+	fields := strings.Fields(strings.TrimSpace(raw))
+	if len(fields) == 0 {
+		return ""
+	}
+	tokens := make([]string, 0, len(fields))
+	for _, f := range fields {
+		cleaned := strings.Map(func(r rune) rune {
+			if r == '"' || r == '*' || r == '(' || r == ')' || r == ':' {
+				return -1
+			}
+			return r
+		}, f)
+		cleaned = strings.TrimSpace(cleaned)
+		if cleaned == "" {
+			continue
+		}
+		tokens = append(tokens, `"`+cleaned+`"*`)
+	}
+	return strings.Join(tokens, " ")
+}
+
+func firstLineText(s, fallback string) string {
+	for _, l := range strings.Split(s, "\n") {
+		if t := strings.TrimSpace(l); t != "" {
+			if len(t) > 72 {
+				return t[:72] + "..."
+			}
+			return t
+		}
+	}
+	return fallback
 }

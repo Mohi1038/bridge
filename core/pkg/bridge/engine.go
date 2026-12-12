@@ -16,8 +16,10 @@ import (
 	"github.com/bridge-connect/bridge/core/internal/clipboard"
 	"github.com/bridge-connect/bridge/core/internal/crypto"
 	"github.com/bridge-connect/bridge/core/internal/discovery"
+	"github.com/bridge-connect/bridge/core/internal/handoff"
 	"github.com/bridge-connect/bridge/core/internal/inbox"
 	"github.com/bridge-connect/bridge/core/internal/pairing"
+	"github.com/bridge-connect/bridge/core/internal/search"
 	"github.com/bridge-connect/bridge/core/internal/server"
 	"github.com/bridge-connect/bridge/core/internal/storage"
 	"github.com/bridge-connect/bridge/core/internal/transfer"
@@ -64,6 +66,8 @@ type Engine struct {
 	pairing   *pairing.Manager
 	clipboard *clipboard.Manager
 	inbox     *inbox.Service
+	handoff   *handoff.Service
+	search    *search.Service
 	discovery *discovery.Service
 	node      *server.Node
 	listeners []func(server.Event)
@@ -133,9 +137,11 @@ func NewEngine(cfg Config) (*Engine, error) {
 		clipboard: clipboard.NewManager(store),
 		inbox:     inbox.NewService(store),
 	}
+	e.handoff = handoff.NewService(store, e.inbox)
+	e.search = search.NewService(store)
 
 	stagingDir := filepath.Join(cfg.DataDir, "staging")
-	e.node = server.NewNode(id, store, e.pairing, e.clipboard, e.inbox, stagingDir, cfg.OSName, e.GetSettings, e.broadcastEvent)
+	e.node = server.NewNode(id, store, e.pairing, e.clipboard, e.inbox, e.handoff, stagingDir, cfg.OSName, e.GetSettings, e.broadcastEvent)
 	return e, nil
 }
 
@@ -151,6 +157,9 @@ func (e *Engine) Start(ctx context.Context) error {
 		return err
 	}
 	_, _ = e.inbox.PurgeExpiredTrash(inbox.DefaultTrashRetention)
+	if hits, err := e.search.Search(storage.SearchQuery{Limit: 1}); err == nil && len(hits) == 0 {
+		_ = e.search.Reindex()
+	}
 
 	if err := e.node.Start(e.cfg.ListenAddr); err != nil {
 		return err
@@ -514,6 +523,63 @@ func (e *Engine) RestoreInboxItem(id string) error {
 // EmptyInboxTrash permanently deletes all trashed items.
 func (e *Engine) EmptyInboxTrash() (int64, error) {
 	return e.inbox.EmptyTrash()
+}
+
+// SendHandoff creates, validates, and delivers a structured HandoffPackage to a trusted device.
+func (e *Engine) SendHandoff(ctx context.Context, deviceID, contentType, title, url, selectedText, note, fileRef string, tags []string) (storage.HandoffPackage, error) {
+	peer, addr, err := e.resolveTrustedPeerAddr(deviceID)
+	if err != nil {
+		return storage.HandoffPackage{}, err
+	}
+	pkg, err := e.handoff.PrepareOutbound(e.identity.DeviceID, e.GetSettings().DeviceName, peer.DeviceID, contentType, title, url, selectedText, note, fileRef, tags)
+	if err != nil {
+		return storage.HandoffPackage{}, err
+	}
+	sent, err := e.node.SendHandoff(ctx, peer, addr, pkg)
+	if err != nil {
+		return storage.HandoffPackage{}, err
+	}
+	_ = e.store.RecordAuditLog("handoff_sent", peer.DeviceID, "Sent handoff \""+pkg.Title+"\" to "+peer.Name, "info")
+	e.broadcastEvent(server.Event{Type: "handoff:updated", Payload: sent})
+	return sent, nil
+}
+
+// ListHandoffs returns active/opened handoffs newest-first.
+func (e *Engine) ListHandoffs(status string, limit int) ([]storage.HandoffPackage, error) {
+	return e.handoff.List(status, limit)
+}
+
+// OpenHandoff marks a handoff opened after enforcing strict http/https URL validation.
+func (e *Engine) OpenHandoff(id string) (*storage.HandoffPackage, error) {
+	h, err := e.handoff.MarkOpened(id)
+	if err == nil && h != nil {
+		e.broadcastEvent(server.Event{Type: "handoff:updated", Payload: h})
+	}
+	return h, err
+}
+
+// DismissHandoff marks a handoff dismissed.
+func (e *Engine) DismissHandoff(id string) error {
+	return e.handoff.Dismiss(id)
+}
+
+// SaveHandoffToInbox promotes a HandoffPackage into Bridge Inbox.
+func (e *Engine) SaveHandoffToInbox(id string) (storage.InboxItem, error) {
+	it, err := e.handoff.SaveToInbox(id)
+	if err == nil {
+		e.broadcastEvent(server.Event{Type: "inbox:updated", Payload: it})
+	}
+	return it, err
+}
+
+// SearchUniversal queries the local FTS5 Universal Search index.
+func (e *Engine) SearchUniversal(q storage.SearchQuery) ([]storage.SearchResult, error) {
+	return e.search.Search(q)
+}
+
+// ReindexUniversalSearch rebuilds the FTS5 index across all local Bridge records.
+func (e *Engine) ReindexUniversalSearch() error {
+	return e.search.Reindex()
 }
 
 // SetClipboardPaused pauses or resumes automatic clipboard syncing.
