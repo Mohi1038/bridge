@@ -19,6 +19,7 @@ import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.SecureRandom
 import java.security.Security
+import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.PKCS8EncodedKeySpec
@@ -59,6 +60,7 @@ class BridgeIdentity private constructor(
             val dir = File(context.filesDir, "bridge_identity").apply { mkdirs() }
             val privFile = File(dir, "p256.pkcs8")
             val pubFile = File(dir, "p256.spki")
+            val certFile = File(dir, "cert.der")
 
             val kp = if (privFile.exists() && pubFile.exists()) {
                 val kf = KeyFactory.getInstance("EC")
@@ -78,12 +80,34 @@ class BridgeIdentity private constructor(
             val deviceId = sha256Hex(spkiDER)
             val pubB64 = Base64.encodeToString(spkiDER, Base64.NO_WRAP)
 
-            val cert = generateBoundCertificate(kp, deviceId)
+            val minRemainingMs = 15L * 86_400_000L
+            val existingCert = if (certFile.exists()) {
+                runCatching {
+                    val cf = CertificateFactory.getInstance("X.509")
+                    val loaded = certFile.inputStream().use { cf.generateCertificate(it) as X509Certificate }
+                    val verified = extractPeerIdentity(loaded)
+                    if (verified != null &&
+                        verified.deviceId == deviceId &&
+                        verified.publicKeyB64 == pubB64 &&
+                        loaded.notAfter.time - System.currentTimeMillis() > minRemainingMs
+                    ) loaded else null
+                }.getOrNull()
+            } else null
+
+            val cert = existingCert ?: generateBoundCertificate(kp, deviceId).also {
+                certFile.writeBytes(it.encoded)
+            }
             val certHash = sha256Hex(cert.encoded)
             return BridgeIdentity(deviceId, pubB64, certHash, kp, cert)
         }
 
         fun extractPeerIdentity(cert: X509Certificate): VerifiedPeerCert? {
+            val validSig = runCatching {
+                cert.checkValidity()
+                cert.verify(cert.publicKey)
+                true
+            }.getOrDefault(false)
+            if (!validSig) return null
             val spkiDER = cert.publicKey.encoded
             val expectedId = sha256Hex(spkiDER)
             val expectedUri = "bridge://$expectedId"

@@ -245,10 +245,21 @@ class BridgeHttpServer(
     private fun authenticateTrustedPeer(peerCert: X509Certificate?, remoteIp: String): TrustedDevice? {
         if (peerCert == null) return null
         val verified = BridgeIdentity.extractPeerIdentity(peerCert) ?: return null
-        val dev = repo.getTrustedDevice(verified.deviceId) ?: return null
-        if (dev.revoked || !dev.certSha256.equals(verified.certSha256, ignoreCase = true)) return null
-        if (remoteIp.isNotBlank() && remoteIp != dev.lastIp) {
-            repo.upsertTrustedDevice(dev.copy(lastIp = remoteIp, lastSeenAt = System.currentTimeMillis()))
+        var dev = repo.getTrustedDevice(verified.deviceId) ?: return null
+        if (dev.revoked) return null
+        if (dev.publicKeyB64.isNotBlank() && dev.publicKeyB64 != verified.publicKeyB64) return null
+        val certRotated = !dev.certSha256.equals(verified.certSha256, ignoreCase = true)
+        val ipChanged = remoteIp.isNotBlank() && remoteIp != dev.lastIp
+        if (certRotated || ipChanged) {
+            dev = dev.copy(
+                certSha256 = verified.certSha256,
+                lastIp = if (remoteIp.isNotBlank()) remoteIp else dev.lastIp,
+                lastSeenAt = System.currentTimeMillis(),
+            )
+            repo.upsertTrustedDevice(dev)
+            if (certRotated) {
+                repo.recordAuditLog("cert_pin_rotated", dev.deviceId, "Updated rotated X.509 certificate pin for verified P-256 device key", "info")
+            }
         }
         return dev
     }

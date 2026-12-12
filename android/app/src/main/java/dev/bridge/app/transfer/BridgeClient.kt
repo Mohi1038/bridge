@@ -231,7 +231,7 @@ class BridgeClient(
         val tr = repo.getTransfer(transferId) ?: return
         if (peer != null && !peer.revoked) {
             runCatching {
-                val client = tlsClient(peer.deviceId, peer.certSha256)
+                val client = tlsClient(peer.deviceId, null)
                 val req = Request.Builder()
                     .url("${peerBaseUrl(peer)}/v1/transfers/$transferId/cancel")
                     .post(ByteArray(0).toRequestBody(null))
@@ -327,7 +327,7 @@ class BridgeClient(
 
     private fun streamTransfer(resolver: ContentResolver, trInitial: TransferRecord, peer: TrustedDevice) {
         var tr = trInitial
-        val client = tlsClient(peer.deviceId, peer.certSha256)
+        val client = tlsClient(peer.deviceId, null)
         val baseUrl = peerBaseUrl(peer)
 
         try {
@@ -515,7 +515,7 @@ class BridgeClient(
         )
         repo.upsertTransfer(tr)
 
-        val client = tlsClient(peer.deviceId, peer.certSha256)
+        val client = tlsClient(peer.deviceId, null)
         val baseUrl = peerBaseUrl(peer)
         val initBody = JSONObject().apply {
             put("transferId", transferId)
@@ -556,7 +556,7 @@ class BridgeClient(
             repo.recordAuditLog("clipboard_blocked", peer.deviceId, "Blocked sensitive clipboard push: $blocked", "warning")
             error(blocked)
         }
-        val client = tlsClient(peer.deviceId, peer.certSha256)
+        val client = tlsClient(peer.deviceId, null)
         val payload = JSONObject().apply {
             put("senderDeviceId", identity.deviceId)
             put("senderName", repo.getSettings().deviceName)
@@ -611,7 +611,7 @@ class BridgeClient(
             createdAt = now,
             updatedAt = now,
         )
-        val client = tlsClient(peer.deviceId, peer.certSha256)
+        val client = tlsClient(peer.deviceId, null)
         val tagsArr = JSONArray()
         pkg.tags.forEach { tag -> tagsArr.put(tag) }
         val payload = JSONObject().apply {

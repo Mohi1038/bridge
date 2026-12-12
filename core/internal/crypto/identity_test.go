@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"crypto/tls"
 	"net"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -130,4 +132,50 @@ func TestMutualTLS13Pinning(t *testing.T) {
 		t.Fatalf("expected handshake to fail when peer identity/pin does not match")
 	}
 	tConn.Close()
+}
+
+func TestSPKIPinningAllowsLeafCertRotationForSameDeviceKey(t *testing.T) {
+	alice, err := LoadOrCreateIdentity(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobDir := t.TempDir()
+	bob1, err := LoadOrCreateIdentity(bobDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate leaf X.509 certificate renewal while keeping the exact same ECDSA P-256 keypair.
+	if err := os.Remove(filepath.Join(bobDir, identityCertFile)); err != nil {
+		t.Fatal(err)
+	}
+	bob2, err := LoadOrCreateIdentity(bobDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bob1.DeviceID != bob2.DeviceID {
+		t.Fatalf("expected identical DeviceID across cert renewal, got %s vs %s", bob1.DeviceID, bob2.DeviceID)
+	}
+	if bob1.CertSHA256 == bob2.CertSHA256 {
+		t.Fatal("expected rotated X.509 certificate to have a new CertSHA256")
+	}
+
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", bob2.ServerTLSConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			_ = c.(*tls.Conn).Handshake()
+			c.Close()
+		}
+	}()
+
+	// SPKI DeviceID pinning succeeds seamlessly after Bob rotates his leaf cert.
+	conn, err := tls.Dial("tcp", ln.Addr().String(), alice.ClientTLSConfig(bob1.DeviceID, ""))
+	if err != nil {
+		t.Fatalf("expected SPKI-pinned TLS 1.3 handshake to succeed after leaf cert rotation: %v", err)
+	}
+	conn.Close()
 }

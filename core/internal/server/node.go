@@ -264,7 +264,9 @@ func (n *Node) clientForPeer(peer storage.TrustedDevice) *http.Client {
 	c := &http.Client{
 		Timeout: 60 * time.Second,
 		Transport: &http.Transport{
-			TLSClientConfig: n.identity.ClientTLSConfig(peer.DeviceID, peer.CertSHA256),
+			// Pin the peer's permanent 256-bit ECDSA P-256 SPKI fingerprint (DeviceID) so
+			// routine leaf X.509 certificate renewals never break paired device connectivity.
+			TLSClientConfig: n.identity.ClientTLSConfig(peer.DeviceID, ""),
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				if strings.HasPrefix(addr, "relay.bridge.internal") {
 					if relayDial == nil {
@@ -330,7 +332,13 @@ func (n *Node) requireTrustedPeer(next func(http.ResponseWriter, *http.Request, 
 			writeJSONError(w, http.StatusUnauthorized, "mutual TLS client certificate required")
 			return
 		}
-		devID, certHash, _, err := crypto.ExtractDeviceIDFromCert(r.TLS.PeerCertificates[0])
+		peerCert := r.TLS.PeerCertificates[0]
+		now := time.Now()
+		if now.Before(peerCert.NotBefore) || now.After(peerCert.NotAfter) {
+			writeJSONError(w, http.StatusUnauthorized, "peer certificate is expired or not yet valid")
+			return
+		}
+		devID, certHash, pubKeyB64, err := crypto.ExtractDeviceIDFromCert(peerCert)
 		if err != nil {
 			writeJSONError(w, http.StatusUnauthorized, "invalid peer certificate: "+err.Error())
 			return
@@ -344,9 +352,16 @@ func (n *Node) requireTrustedPeer(next func(http.ResponseWriter, *http.Request, 
 			writeJSONError(w, http.StatusForbidden, "device is not trusted or has been revoked")
 			return
 		}
-		if !strings.EqualFold(peer.CertSHA256, certHash) {
-			writeJSONError(w, http.StatusForbidden, "certificate pin mismatch")
+		if peer.PublicKeyB64 != "" && peer.PublicKeyB64 != pubKeyB64 {
+			writeJSONError(w, http.StatusForbidden, "public key pin mismatch")
 			return
+		}
+		// TLS 1.3 CertificateVerify + ExtractDeviceIDFromCert already proved possession
+		// of the exact P-256 keypair bound to devID (SHA-256(SPKI)). If the peer rotated
+		// its self-signed leaf certificate wrapper, advance the stored cert hash seamlessly.
+		if !strings.EqualFold(peer.CertSHA256, certHash) {
+			peer.CertSHA256 = certHash
+			_ = n.store.RecordAuditLog("cert_pin_rotated", peer.DeviceID, "Updated rotated X.509 certificate pin for verified P-256 device key", "info")
 		}
 
 		// Update last seen IP/timestamp opportunistically.

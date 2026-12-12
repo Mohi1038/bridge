@@ -216,6 +216,9 @@ func ExtractDeviceIDFromCert(cert *x509.Certificate) (deviceID string, certSHA25
 	if !foundURI {
 		return "", "", "", errors.New("peer certificate missing matching bridge:// SAN URI")
 	}
+	if err := cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature); err != nil {
+		return "", "", "", fmt.Errorf("peer certificate self-signature invalid: %w", err)
+	}
 	return expectedID, CertFingerprint(cert), base64.StdEncoding.EncodeToString(pubDER), nil
 }
 
