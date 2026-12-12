@@ -4,6 +4,26 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val releaseStoreFile = providers.environmentVariable("BRIDGE_ANDROID_KEYSTORE_FILE").orNull
+val releaseStorePassword = providers.environmentVariable("BRIDGE_ANDROID_STORE_PASSWORD").orNull
+val releaseKeyAlias = providers.environmentVariable("BRIDGE_ANDROID_KEY_ALIAS").orNull
+val releaseKeyPassword = providers.environmentVariable("BRIDGE_ANDROID_KEY_PASSWORD").orNull
+val releaseSigningConfigured = listOf(
+    releaseStoreFile,
+    releaseStorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword,
+).all { !it.isNullOrBlank() }
+val workflowRunNumber = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull?.toIntOrNull()
+val appVersionCode = workflowRunNumber?.plus(2) ?: 2
+val appVersionName = providers.environmentVariable("BRIDGE_RELEASE_VERSION").orNull
+    ?.takeIf { it.startsWith("v") }
+    ?.removePrefix("v") ?: "0.2.0"
+
+if (gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) } && !releaseSigningConfigured) {
+    throw GradleException("Android release builds require BRIDGE_ANDROID_KEYSTORE_FILE, BRIDGE_ANDROID_STORE_PASSWORD, BRIDGE_ANDROID_KEY_ALIAS, and BRIDGE_ANDROID_KEY_PASSWORD.")
+}
+
 android {
     namespace = "dev.bridge.app"
     compileSdk = 35
@@ -12,8 +32,8 @@ android {
         applicationId = "dev.bridge.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         // Physical Android phones and Apple Silicon emulators are ARM; dropping x86 builds
         // of the bundled OCR native library saves ~23 MB per APK.
@@ -22,10 +42,22 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            if (releaseSigningConfigured) {
+                storeFile = file(requireNotNull(releaseStoreFile))
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
         }
     }
 

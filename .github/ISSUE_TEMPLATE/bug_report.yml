@@ -1,0 +1,41 @@
+name: Bug report
+description: Report a reproducible Bridge problem
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Bridge version
+      description: Include the release version or commit.
+      placeholder: "v0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Include OS version and whether this is desktop, Android, or the browser extension.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Provide the smallest repeatable sequence.
+      placeholder: "1. ...\n2. ..."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs
+      description: Remove tokens, device identifiers, file paths, and other private details. Never attach file contents, credentials, pairing QR codes, or private keys.
+    validations:
+      required: false
