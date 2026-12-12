@@ -471,6 +471,7 @@ private fun BridgeAppScreen(
                 1 -> InboxSection(
                     items = inboxItems,
                     deviceName = settings.deviceName,
+                    detectEntities = { it -> repo.detectLocalEntities(it.title, it.body, it.kind) },
                     onCreateNote = { title, body, tags ->
                         repo.createLocalInboxNote(title, body, tags, settings.deviceName)
                     },
@@ -925,6 +926,7 @@ private fun HomeSection(
 private fun InboxSection(
     items: List<InboxItemRecord>,
     deviceName: String,
+    detectEntities: (InboxItemRecord) -> BridgeRepository.LocalEntities,
     onCreateNote: (String, String, List<String>) -> Unit,
     onTogglePin: (InboxItemRecord) -> Unit,
     onToggleArchive: (InboxItemRecord) -> Unit,
@@ -1100,6 +1102,36 @@ private fun InboxSection(
                         }
                     } else if (latest.localPath.isNotBlank()) {
                         Text("Saved: ${latest.localPath} (${formatBytes(latest.sizeBytes)})", fontSize = 11.sp, color = BridgeColors.TextPrimary)
+                    }
+                    val detected = remember(latest.id, latest.body) { detectEntities(latest) }
+                    val newTags = detected.suggestedTags.filter { it !in latest.tags }
+                    if (detected.emails.isNotEmpty() || detected.phones.isNotEmpty() || detected.dates.isNotEmpty() || newTags.isNotEmpty()) {
+                        Text("DETECTED LOCALLY", fontSize = 10.sp, letterSpacing = 0.6.sp, color = BridgeColors.TextSecondary)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            detected.emails.forEach { em ->
+                                Surface(onClick = { onCopy(em) }, color = BridgeColors.Background, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, BridgeColors.Border)) {
+                                    Text(em, fontSize = 10.sp, color = BridgeColors.TextPrimary, modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp))
+                                }
+                            }
+                            detected.phones.forEach { ph ->
+                                Surface(onClick = { onCopy(ph) }, color = BridgeColors.Background, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, BridgeColors.Border)) {
+                                    Text(ph, fontSize = 10.sp, color = BridgeColors.TextPrimary, modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp))
+                                }
+                            }
+                            newTags.forEach { tag ->
+                                Surface(
+                                    onClick = {
+                                        onUpdateTags(latest, latest.tags + tag)
+                                        tagInput = (latest.tags + tag).joinToString(", ")
+                                    },
+                                    color = BridgeColors.Background,
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(1.dp, BridgeColors.Success.copy(alpha = 0.6f)),
+                                ) {
+                                    Text("+ #$tag", fontSize = 10.sp, color = BridgeColors.Success, modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp))
+                                }
+                            }
+                        }
                     }
                     OutlinedTextField(
                         value = tagInput,

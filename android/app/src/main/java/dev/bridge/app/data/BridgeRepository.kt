@@ -662,4 +662,26 @@ class BridgeRepository(private val context: Context) {
         }
         clipboardFile.writeText(arr.toString())
     }
+
+    data class LocalEntities(
+        val emails: List<String>,
+        val phones: List<String>,
+        val dates: List<String>,
+        val suggestedTags: List<String>,
+    )
+
+    fun detectLocalEntities(title: String, body: String, kind: String): LocalEntities {
+        val text = "$title\n$body"
+        val emails = Regex("\\b[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}\\b").findAll(text).map { it.value }.distinct().take(6).toList()
+        val phones = Regex("(?:\\+\\d{1,3}[\\s.-]?)?(?:\\(\\d{2,4}\\)[\\s.-]?|\\d{3}[\\s.-])\\d{3,4}[\\s.-]\\d{4}\\b").findAll(text).map { it.value }.distinct().take(6).toList()
+        val dates = Regex("\\b(?:\\d{4}-\\d{2}-\\d{2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\\s+\\d{1,2}(?:,\\s*\\d{4})?)\\b").findAll(text).map { it.value }.distinct().take(6).toList()
+        val tags = mutableSetOf<String>()
+        if (kind == "url" || text.contains("http://") || text.contains("https://")) tags.add("link")
+        if (emails.isNotEmpty() || phones.isNotEmpty()) tags.add("contact")
+        if (dates.isNotEmpty()) tags.add("schedule")
+        if (kind == "code") tags.add("code")
+        val low = text.lowercase()
+        if ("invoice" in low || "receipt" in low || "payment" in low) tags.add("finance")
+        return LocalEntities(emails, phones, dates, tags.toList())
+    }
 }
