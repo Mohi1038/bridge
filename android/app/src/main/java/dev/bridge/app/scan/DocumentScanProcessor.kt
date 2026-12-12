@@ -44,9 +44,9 @@ object DocumentScanProcessor {
         return ProcessedScan(stableUri, name, pageCount.coerceAtLeast(pageImageUris.size), text)
     }
 
-    /** Copies the scanner's temporary PDF into app-private cache with a readable name. */
+    /** Copies the scanner's temporary PDF into app-private files storage with a readable name. */
     private fun persistPdf(context: Context, source: Uri): Pair<Uri, String> {
-        val dir = File(context.cacheDir, SCAN_DIR).apply { mkdirs() }
+        val dir = File(context.filesDir, SCAN_DIR).apply { mkdirs() }
         pruneOldScans(dir)
         val stamp = SimpleDateFormat("yyyy-MM-dd HH.mm.ss", Locale.US).format(Date())
         val name = "Scan $stamp.pdf"

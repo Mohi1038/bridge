@@ -61,6 +61,7 @@ import dev.bridge.app.relay.RelayTunnelManager
 import dev.bridge.app.server.BridgeHttpServer
 import dev.bridge.app.service.BridgeTransferService
 import dev.bridge.app.transfer.BridgeClient
+import dev.bridge.app.ui.FileOpener
 import dev.bridge.app.ui.QrCameraScanner
 import dev.bridge.app.ui.generateQrBitmap
 import dev.bridge.app.ui.theme.BridgeColors
@@ -273,6 +274,11 @@ private fun BridgeAppScreen(
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         val peer = targetDevice
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        uris.forEach { u ->
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
         if (peer == null) {
             statusBanner = "Pair your MacBook first before sending files."
             showPairDialog = true
@@ -576,6 +582,10 @@ private fun BridgeAppScreen(
                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, parsed)) }
                         }
                     },
+                    onOpenLocalFile = { ref, nameHint ->
+                        FileOpener.openLocalReference(context, ref, nameHint)
+                            .onFailure { err -> statusBanner = err.message ?: "Unable to open file" }
+                    },
                 )
                 2 -> TransfersSection(
                     transfers = transfers,
@@ -594,6 +604,20 @@ private fun BridgeAppScreen(
                     onCancel = { tr ->
                         val peer = activeTrusted.firstOrNull { it.deviceId == tr.peerDeviceId }
                         scope.launch(Dispatchers.IO) { client.cancelTransfer(tr.id, peer) }
+                    },
+                    onOpenLocalFile = { ref, nameHint ->
+                        FileOpener.openLocalReference(context, ref, nameHint)
+                            .onFailure { err -> statusBanner = err.message ?: "Unable to open file" }
+                    },
+                    onCopyText = { text ->
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("Bridge", text))
+                    },
+                    onOpenUrl = { url ->
+                        val parsed = runCatching { Uri.parse(url.trim()) }.getOrNull()
+                        if (parsed != null && (parsed.scheme == "http" || parsed.scheme == "https")) {
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, parsed)) }
+                        }
                     },
                 )
                 3 -> ClipboardSection(
@@ -1058,6 +1082,7 @@ private fun InboxSection(
     onEmptyTrash: () -> Unit,
     onCopy: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onOpenLocalFile: (String, String) -> Unit,
 ) {
     var viewMode by remember { mutableStateOf("all") }
     var query by remember { mutableStateOf("") }
@@ -1267,6 +1292,13 @@ private fun InboxSection(
                             shape = RoundedCornerShape(6.dp),
                             border = BorderStroke(1.dp, BridgeColors.Border),
                         ) { Text("Copy", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
+                        if (latest.localPath.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = { onOpenLocalFile(latest.localPath, latest.title) },
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, BridgeColors.Border),
+                            ) { Text("Open File", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
+                        }
                         if (latest.kind == "url" && (latest.body.trim().startsWith("http://") || latest.body.trim().startsWith("https://"))) {
                             OutlinedButton(
                                 onClick = { onOpenUrl(latest.body) },
@@ -1316,15 +1348,26 @@ private fun InboxSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TransfersSection(
     transfers: List<TransferRecord>,
     onPause: (String) -> Unit,
     onResume: (TransferRecord) -> Unit,
     onCancel: (TransferRecord) -> Unit,
+    onOpenLocalFile: (String, String) -> Unit,
+    onCopyText: (String) -> Unit,
+    onOpenUrl: (String) -> Unit,
 ) {
+    var expandedId by remember { mutableStateOf<String?>(null) }
+
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Transfers", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = BridgeColors.TextPrimary)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Transfers", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = BridgeColors.TextPrimary)
+            if (transfers.isNotEmpty()) {
+                Text("Tap a transfer to view or open items", fontSize = 11.sp, color = BridgeColors.TextSecondary)
+            }
+        }
         if (transfers.isEmpty()) {
             Surface(color = BridgeColors.Surface, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, BridgeColors.Border), modifier = Modifier.fillMaxWidth()) {
                 Text("No transfers yet. Received files are saved to Downloads/Bridge.", fontSize = 12.sp, color = BridgeColors.TextSecondary, modifier = Modifier.padding(16.dp))
@@ -1332,6 +1375,7 @@ private fun TransfersSection(
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(transfers, key = { it.id }) { tr ->
+                    val isExpanded = expandedId == tr.id
                     val pct = if (tr.totalBytes > 0) (tr.transferredBytes.toFloat() / tr.totalBytes).coerceIn(0f, 1f) else 1f
                     val pctLabel = "${(pct * 100).toInt()}%"
                     val speedLabel = if (tr.status == "in_progress" && tr.speedBytesPerSec > 0) {
@@ -1339,23 +1383,63 @@ private fun TransfersSection(
                         val etaSec = remBytes / tr.speedBytesPerSec
                         " · ${formatBytes(tr.speedBytesPerSec)}/s · ETA ${etaSec}s"
                     } else ""
-                    Surface(color = BridgeColors.Surface, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, BridgeColors.Border), modifier = Modifier.fillMaxWidth()) {
+                    val titleLabel = remember(tr.id, tr.items, tr.kind, tr.totalFiles) {
+                        when {
+                            tr.kind == "text" || tr.kind == "url" -> {
+                                tr.items.firstOrNull()?.textContent
+                                    ?.lineSequence()?.firstOrNull { it.isNotBlank() }
+                                    ?.trim()?.take(64)
+                                    ?.takeIf { it.isNotEmpty() }
+                                    ?: "Shared ${tr.kind}"
+                            }
+                            tr.items.size == 1 -> tr.items[0].relPath.substringAfterLast('/').ifBlank { tr.items[0].relPath }
+                            tr.items.size > 1 -> {
+                                val first = tr.items[0].relPath.substringAfterLast('/').ifBlank { tr.items[0].relPath }
+                                "$first + ${tr.items.size - 1} more"
+                            }
+                            else -> "${tr.totalFiles} item(s)"
+                        }
+                    }
+
+                    Surface(
+                        color = BridgeColors.Surface,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (isExpanded) BridgeColors.TextSecondary.copy(alpha = 0.6f) else BridgeColors.Border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { expandedId = if (isExpanded) null else tr.id },
+                    ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("${if (tr.direction == "send") "To" else "From"} ${tr.peerName}", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = BridgeColors.TextPrimary)
                                 Text(
-                                    tr.status.uppercase(),
-                                    fontSize = 11.sp,
-                                    color = when (tr.status) {
-                                        "completed" -> BridgeColors.Success
-                                        "failed", "rejected", "cancelled" -> BridgeColors.Danger
-                                        "paused", "interrupted" -> BridgeColors.Warning
-                                        else -> BridgeColors.TextSecondary
-                                    },
+                                    titleLabel,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = BridgeColors.TextPrimary,
+                                    maxLines = 1,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
                                 )
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        tr.status.uppercase(),
+                                        fontSize = 11.sp,
+                                        color = when (tr.status) {
+                                            "completed" -> BridgeColors.Success
+                                            "failed", "rejected", "cancelled" -> BridgeColors.Danger
+                                            "paused", "interrupted" -> BridgeColors.Warning
+                                            else -> BridgeColors.TextSecondary
+                                        },
+                                    )
+                                    Icon(
+                                        imageVector = if (isExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                        contentDescription = if (isExpanded) "Collapse" else "Expand",
+                                        tint = BridgeColors.TextSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                             Text(
-                                "${tr.totalFiles} item(s) · ${formatBytes(tr.transferredBytes)} / ${formatBytes(tr.totalBytes)} ($pctLabel)$speedLabel",
+                                "${if (tr.direction == "send") "To" else "From"} ${tr.peerName} · ${tr.totalFiles} item(s) · ${formatBytes(tr.transferredBytes)} / ${formatBytes(tr.totalBytes)} ($pctLabel)$speedLabel",
                                 fontSize = 11.sp,
                                 color = BridgeColors.TextSecondary,
                             )
@@ -1399,6 +1483,98 @@ private fun TransfersSection(
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                                     ) {
                                         Text("Cancel", fontSize = 11.sp, color = BridgeColors.Danger, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
+
+                            if (isExpanded && tr.items.isNotEmpty()) {
+                                Spacer(Modifier.height(4.dp))
+                                tr.items.forEach { item ->
+                                    val openRef = if (tr.direction == "send") item.sourceUri else item.finalPath
+                                    val isTextOnly = tr.kind == "text" || tr.kind == "url"
+                                    val trimmedText = item.textContent.trim()
+                                    val isHttpUrl = trimmedText.startsWith("http://") || trimmedText.startsWith("https://")
+
+                                    Surface(
+                                        color = BridgeColors.Elevated,
+                                        shape = RoundedCornerShape(6.dp),
+                                        border = BorderStroke(1.dp, BridgeColors.Border),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                    Text(
+                                                        text = if (isTextOnly) "Shared ${tr.kind.uppercase()}" else item.relPath,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = BridgeColors.TextPrimary,
+                                                    )
+                                                    Text(
+                                                        text = "${formatBytes(item.sizeBytes)} · ${item.status}",
+                                                        fontSize = 10.sp,
+                                                        color = BridgeColors.TextSecondary,
+                                                    )
+                                                }
+                                                if (!isTextOnly && openRef.isNotBlank()) {
+                                                    OutlinedButton(
+                                                        onClick = { onOpenLocalFile(openRef, item.relPath) },
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        border = BorderStroke(1.dp, BridgeColors.Border),
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    ) {
+                                                        Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(13.dp), tint = BridgeColors.TextPrimary)
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text("Open", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
+                                                    }
+                                                }
+                                            }
+
+                                            if (trimmedText.isNotEmpty()) {
+                                                if (!isTextOnly) {
+                                                    Text("Recognised text (OCR)", fontSize = 10.sp, color = BridgeColors.TextSecondary)
+                                                }
+                                                Surface(
+                                                    color = BridgeColors.Background,
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    border = BorderStroke(1.dp, BridgeColors.Border),
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                ) {
+                                                    Text(
+                                                        text = trimmedText.take(600),
+                                                        fontFamily = FontFamily.Monospace,
+                                                        fontSize = 11.sp,
+                                                        color = BridgeColors.TextPrimary,
+                                                        maxLines = 6,
+                                                        modifier = Modifier.padding(8.dp),
+                                                    )
+                                                }
+                                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    OutlinedButton(
+                                                        onClick = { onCopyText(trimmedText) },
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        border = BorderStroke(1.dp, BridgeColors.Border),
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    ) {
+                                                        Text("Copy Text", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
+                                                    }
+                                                    if (isTextOnly && isHttpUrl) {
+                                                        OutlinedButton(
+                                                            onClick = { onOpenUrl(trimmedText) },
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            border = BorderStroke(1.dp, BridgeColors.Border),
+                                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                        ) {
+                                                            Text("Open Link", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
