@@ -281,6 +281,76 @@ export namespace storage {
 	        this.createdAt = source["createdAt"];
 	    }
 	}
+	export class InboxFilter {
+	    query: string;
+	    kind: string;
+	    deviceId: string;
+	    tag: string;
+	    view: string;
+	    limit: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new InboxFilter(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.query = source["query"];
+	        this.kind = source["kind"];
+	        this.deviceId = source["deviceId"];
+	        this.tag = source["tag"];
+	        this.view = source["view"];
+	        this.limit = source["limit"];
+	    }
+	}
+	export class InboxItem {
+	    id: string;
+	    kind: string;
+	    title: string;
+	    body: string;
+	    relPath: string;
+	    localPath: string;
+	    sha256: string;
+	    mimeType: string;
+	    sizeBytes: number;
+	    sourceDeviceId: string;
+	    sourceDeviceName: string;
+	    sourceApp: string;
+	    transferId: string;
+	    tags: string[];
+	    pinned: boolean;
+	    archived: boolean;
+	    deletedAt?: number;
+	    createdAt: number;
+	    updatedAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new InboxItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.kind = source["kind"];
+	        this.title = source["title"];
+	        this.body = source["body"];
+	        this.relPath = source["relPath"];
+	        this.localPath = source["localPath"];
+	        this.sha256 = source["sha256"];
+	        this.mimeType = source["mimeType"];
+	        this.sizeBytes = source["sizeBytes"];
+	        this.sourceDeviceId = source["sourceDeviceId"];
+	        this.sourceDeviceName = source["sourceDeviceName"];
+	        this.sourceApp = source["sourceApp"];
+	        this.transferId = source["transferId"];
+	        this.tags = source["tags"];
+	        this.pinned = source["pinned"];
+	        this.archived = source["archived"];
+	        this.deletedAt = source["deletedAt"];
+	        this.createdAt = source["createdAt"];
+	        this.updatedAt = source["updatedAt"];
+	    }
+	}
 	export class Settings {
 	    deviceName: string;
 	    downloadDir: string;

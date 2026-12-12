@@ -14,8 +14,16 @@ export function ConfirmPendingPairing(arg1) {
   return window['go']['main']['App']['ConfirmPendingPairing'](arg1);
 }
 
+export function CreateInboxNote(arg1, arg2, arg3) {
+  return window['go']['main']['App']['CreateInboxNote'](arg1, arg2, arg3);
+}
+
 export function DeleteDevice(arg1) {
   return window['go']['main']['App']['DeleteDevice'](arg1);
+}
+
+export function EmptyInboxTrash() {
+  return window['go']['main']['App']['EmptyInboxTrash']();
 }
 
 export function GenerateQR() {
@@ -44,6 +52,10 @@ export function ListClipboardHistory(arg1) {
 
 export function ListDiscoveredPeers() {
   return window['go']['main']['App']['ListDiscoveredPeers']();
+}
+
+export function ListInboxItems(arg1) {
+  return window['go']['main']['App']['ListInboxItems'](arg1);
 }
 
 export function ListPendingPairings() {
@@ -94,6 +106,10 @@ export function RespondIncomingTransfer(arg1, arg2, arg3) {
   return window['go']['main']['App']['RespondIncomingTransfer'](arg1, arg2, arg3);
 }
 
+export function RestoreInboxItem(arg1) {
+  return window['go']['main']['App']['RestoreInboxItem'](arg1);
+}
+
 export function ResumeTransfer(arg1) {
   return window['go']['main']['App']['ResumeTransfer'](arg1);
 }
@@ -120,6 +136,22 @@ export function SendText(arg1, arg2) {
 
 export function SetClipboardPaused(arg1) {
   return window['go']['main']['App']['SetClipboardPaused'](arg1);
+}
+
+export function SetInboxArchived(arg1, arg2) {
+  return window['go']['main']['App']['SetInboxArchived'](arg1, arg2);
+}
+
+export function ToggleInboxPin(arg1, arg2) {
+  return window['go']['main']['App']['ToggleInboxPin'](arg1, arg2);
+}
+
+export function TrashInboxItem(arg1) {
+  return window['go']['main']['App']['TrashInboxItem'](arg1);
+}
+
+export function UpdateInboxTags(arg1, arg2) {
+  return window['go']['main']['App']['UpdateInboxTags'](arg1, arg2);
 }
 
 export function UpdateSettings(arg1) {

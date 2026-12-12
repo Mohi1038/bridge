@@ -11,7 +11,11 @@ export function ChooseDownloadDir():Promise<string>;
 
 export function ConfirmPendingPairing(arg1:string):Promise<storage.TrustedDevice>;
 
+export function CreateInboxNote(arg1:string,arg2:string,arg3:Array<string>):Promise<storage.InboxItem>;
+
 export function DeleteDevice(arg1:string):Promise<void>;
+
+export function EmptyInboxTrash():Promise<number>;
 
 export function GenerateQR():Promise<bridge.QRResult>;
 
@@ -26,6 +30,8 @@ export function ListAuditLogs(arg1:number):Promise<Array<storage.AuditLogEntry>>
 export function ListClipboardHistory(arg1:number):Promise<Array<storage.ClipboardEntry>>;
 
 export function ListDiscoveredPeers():Promise<Array<discovery.DiscoveredPeer>>;
+
+export function ListInboxItems(arg1:storage.InboxFilter):Promise<Array<storage.InboxItem>>;
 
 export function ListPendingPairings():Promise<Array<pairing.PendingSession>>;
 
@@ -51,6 +57,8 @@ export function RejectPendingPairing(arg1:string):Promise<void>;
 
 export function RespondIncomingTransfer(arg1:string,arg2:boolean,arg3:string):Promise<storage.TransferRecord>;
 
+export function RestoreInboxItem(arg1:string):Promise<void>;
+
 export function ResumeTransfer(arg1:string):Promise<void>;
 
 export function RevokeDevice(arg1:string):Promise<void>;
@@ -64,6 +72,14 @@ export function SendPaths(arg1:string,arg2:Array<string>):Promise<storage.Transf
 export function SendText(arg1:string,arg2:string):Promise<storage.TransferRecord>;
 
 export function SetClipboardPaused(arg1:boolean):Promise<void>;
+
+export function SetInboxArchived(arg1:string,arg2:boolean):Promise<void>;
+
+export function ToggleInboxPin(arg1:string,arg2:boolean):Promise<void>;
+
+export function TrashInboxItem(arg1:string):Promise<void>;
+
+export function UpdateInboxTags(arg1:string,arg2:Array<string>):Promise<void>;
 
 export function UpdateSettings(arg1:storage.Settings):Promise<void>;
 

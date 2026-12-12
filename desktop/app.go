@@ -85,6 +85,44 @@ func (a *App) ListAuditLogs(limit int) ([]bridge.AuditLogEntry, error) {
 	return a.engine.ListAuditLogs(limit)
 }
 
+func (a *App) ListInboxItems(filter bridge.InboxFilter) ([]bridge.InboxItem, error) {
+	if a.engine == nil {
+		return nil, fmt.Errorf("engine not initialized")
+	}
+	return a.engine.ListInboxItems(filter)
+}
+
+func (a *App) CreateInboxNote(title, body string, tags []string) (bridge.InboxItem, error) {
+	if a.engine == nil {
+		return bridge.InboxItem{}, fmt.Errorf("engine not initialized")
+	}
+	return a.engine.CreateInboxNote(title, body, tags)
+}
+
+func (a *App) ToggleInboxPin(id string, pinned bool) error {
+	return a.engine.ToggleInboxPin(id, pinned)
+}
+
+func (a *App) SetInboxArchived(id string, archived bool) error {
+	return a.engine.SetInboxArchived(id, archived)
+}
+
+func (a *App) UpdateInboxTags(id string, tags []string) error {
+	return a.engine.UpdateInboxTags(id, tags)
+}
+
+func (a *App) TrashInboxItem(id string) error {
+	return a.engine.TrashInboxItem(id)
+}
+
+func (a *App) RestoreInboxItem(id string) error {
+	return a.engine.RestoreInboxItem(id)
+}
+
+func (a *App) EmptyInboxTrash() (int64, error) {
+	return a.engine.EmptyInboxTrash()
+}
+
 func (a *App) QuitApp() {
 	if a.ctx != nil {
 		runtime.Quit(a.ctx)

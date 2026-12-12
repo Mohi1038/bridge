@@ -161,3 +161,37 @@ export interface AuditLogEntry {
   severity: 'info' | 'warning' | 'critical';
   createdAt: number;
 }
+
+export type InboxKind = 'file' | 'folder' | 'image' | 'document' | 'url' | 'text' | 'note' | 'code' | 'clipboard';
+export type InboxViewMode = 'all' | 'pinned' | 'archived' | 'trash';
+
+export interface InboxItem {
+  id: string;
+  kind: InboxKind;
+  title: string;
+  body: string;
+  relPath: string;
+  localPath: string;
+  sha256: string;
+  mimeType: string;
+  sizeBytes: number;
+  sourceDeviceId: string;
+  sourceDeviceName: string;
+  sourceApp: string;
+  transferId: string;
+  tags: string[];
+  pinned: boolean;
+  archived: boolean;
+  deletedAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface InboxFilter {
+  query?: string;
+  kind?: string;
+  deviceId?: string;
+  tag?: string;
+  view?: InboxViewMode;
+  limit?: number;
+}

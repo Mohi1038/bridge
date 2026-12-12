@@ -9,6 +9,7 @@ import {
   FolderOpen,
   FolderUp,
   Home,
+  Inbox,
   Laptop,
   Pause,
   Play,
@@ -24,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { BridgeLogo } from './components/BridgeLogo';
+import { InboxView } from './components/InboxView';
 import { IncomingTransferDialog } from './components/IncomingTransferDialog';
 import { PairingDialog } from './components/PairingDialog';
 import { SendTextDialog } from './components/SendTextDialog';
@@ -34,6 +36,8 @@ import type {
   ClipboardEntry,
   ConflictPolicy,
   DiscoveredPeer,
+  InboxItem,
+  InboxViewMode,
   LocalIdentityInfo,
   PendingSession,
   Settings,
@@ -41,7 +45,7 @@ import type {
   TrustedDevice,
 } from './types';
 
-type NavSection = 'home' | 'transfers' | 'clipboard' | 'devices';
+type NavSection = 'home' | 'inbox' | 'transfers' | 'clipboard' | 'devices';
 
 const DEFAULT_SETTINGS: Settings = {
   deviceName: 'MacBook',
@@ -75,6 +79,12 @@ export function App() {
   const [transfers, setTransfers] = useState<TransferRecord[]>([]);
   const [clipboardHistory, setClipboardHistory] = useState<ClipboardEntry[]>([]);
   const [clipboardPaused, setClipboardPaused] = useState(false);
+  const [inboxItems, setInboxItems] = useState<InboxItem[]>([]);
+  const [recentInbox, setRecentInbox] = useState<InboxItem[]>([]);
+  const [inboxView, setInboxView] = useState<InboxViewMode>('all');
+  const [inboxKind, setInboxKind] = useState('all');
+  const [inboxDevice, setInboxDevice] = useState('');
+  const [inboxQuery, setInboxQuery] = useState('');
 
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
   const [transferQuery, setTransferQuery] = useState('');
@@ -100,10 +110,30 @@ export function App() {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
+  const refreshInbox = useCallback(async () => {
+    if (!isWailsRuntime()) return;
+    try {
+      const [filtered, homeRecent] = await Promise.all([
+        bridgeApi.listInboxItems({
+          view: inboxView,
+          kind: inboxKind,
+          deviceId: inboxDevice,
+          query: inboxQuery,
+          limit: 200,
+        }),
+        bridgeApi.listInboxItems({ view: 'all', limit: 3 }),
+      ]);
+      setInboxItems(filtered ?? []);
+      setRecentInbox(homeRecent ?? []);
+    } catch {
+      // Ignore transient refresh errors; primary sync reports banner errors.
+    }
+  }, [inboxDevice, inboxKind, inboxQuery, inboxView]);
+
   const refreshAll = useCallback(async () => {
     if (!isWailsRuntime()) return;
     try {
-      const [id, cfg, trusted, peers, pending, trs, clipHist, paused] = await Promise.all([
+      const [id, cfg, trusted, peers, pending, trs, clipHist, paused, filteredInbox, homeInbox] = await Promise.all([
         bridgeApi.getIdentity(),
         bridgeApi.getSettings(),
         bridgeApi.listTrustedDevices(false),
@@ -112,6 +142,14 @@ export function App() {
         bridgeApi.listTransfers('', 100),
         bridgeApi.listClipboardHistory(50),
         bridgeApi.isClipboardPaused(),
+        bridgeApi.listInboxItems({
+          view: inboxView,
+          kind: inboxKind,
+          deviceId: inboxDevice,
+          query: inboxQuery,
+          limit: 200,
+        }),
+        bridgeApi.listInboxItems({ view: 'all', limit: 3 }),
       ]);
       setIdentity(id);
       setSettings(cfg);
@@ -121,6 +159,8 @@ export function App() {
       setTransfers(trs ?? []);
       setClipboardHistory(clipHist ?? []);
       setClipboardPaused(paused);
+      setInboxItems(filteredInbox ?? []);
+      setRecentInbox(homeInbox ?? []);
 
       if (!selectedDeviceId && trusted && trusted.length > 0) {
         setSelectedDeviceId(trusted[0].deviceId);
@@ -132,7 +172,7 @@ export function App() {
     } catch (e) {
       setBannerError(e instanceof Error ? e.message : 'Unable to sync Bridge engine state');
     }
-  }, [selectedDeviceId]);
+  }, [inboxDevice, inboxKind, inboxQuery, inboxView, selectedDeviceId]);
 
   useEffect(() => {
     void refreshAll();
@@ -187,6 +227,9 @@ export function App() {
           setAnnouncement(`Clipboard item received from ${entry.peerName}`);
         }
       }),
+      rt.EventsOn('inbox:updated', () => {
+        void refreshInbox();
+      }),
     ];
 
     if (rt.OnFileDrop) {
@@ -210,16 +253,17 @@ export function App() {
     return () => {
       for (const off of unsubs) off?.();
     };
-  }, [refreshAll, selectedDeviceId, trustedDevices]);
+  }, [refreshAll, refreshInbox, selectedDeviceId, trustedDevices]);
 
   // Global keyboard shortcuts.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return;
       if (e.key === '1') { e.preventDefault(); setSection('home'); }
-      else if (e.key === '2') { e.preventDefault(); setSection('transfers'); }
-      else if (e.key === '3') { e.preventDefault(); setSection('clipboard'); }
-      else if (e.key === '4') { e.preventDefault(); setSection('devices'); }
+      else if (e.key === '2') { e.preventDefault(); setSection('inbox'); }
+      else if (e.key === '3') { e.preventDefault(); setSection('transfers'); }
+      else if (e.key === '4') { e.preventDefault(); setSection('clipboard'); }
+      else if (e.key === '5') { e.preventDefault(); setSection('devices'); }
       else if (e.key === ',') { e.preventDefault(); setSettingsOpen(true); }
       else if (e.key.toLowerCase() === 'k') { e.preventDefault(); setSendTextOpen(true); }
     };
@@ -358,6 +402,7 @@ export function App() {
 
   const navItems: { id: NavSection; label: string; icon: typeof Home; badge?: number }[] = [
     { id: 'home', label: 'Home', icon: Home },
+    { id: 'inbox', label: 'Inbox', icon: Inbox, badge: recentInbox.length },
     { id: 'transfers', label: 'Transfers', icon: FileUp, badge: activeTransfers.length },
     { id: 'clipboard', label: 'Clipboard', icon: ClipboardIcon },
     { id: 'devices', label: 'Devices', icon: Laptop, badge: pendingPairings.length },
@@ -658,6 +703,39 @@ export function App() {
                 </p>
               </div>
 
+              {/* Recent Inbox Preview */}
+              {recentInbox.length > 0 && (
+                <section aria-label="Recent inbox" className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-xs font-medium uppercase tracking-wider text-[var(--text-secondary)]">
+                      Recent Inbox
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setSection('inbox')}
+                      className="text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    >
+                      Open Inbox
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    {recentInbox.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setSection('inbox')}
+                        className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-left hover:border-[var(--border-strong)]"
+                      >
+                        <div className="truncate text-xs font-medium text-[var(--text-primary)]">{item.title}</div>
+                        <div className="mt-1 truncate text-[11px] text-[var(--text-secondary)]">
+                          {item.kind} · {item.sourceDeviceName || 'Local'} · {formatRelativeTime(item.updatedAt)}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+
               {/* Active Transfers Preview */}
               {activeTransfers.length > 0 && (
                 <section aria-label="Active transfers" className="space-y-2">
@@ -694,6 +772,53 @@ export function App() {
                 </section>
               )}
             </div>
+          )}
+
+          {/* INBOX VIEW */}
+          {section === 'inbox' && (
+            <InboxView
+              items={inboxItems}
+              devices={trustedDevices}
+              viewMode={inboxView}
+              kindFilter={inboxKind}
+              deviceFilter={inboxDevice}
+              query={inboxQuery}
+              onChangeView={setInboxView}
+              onChangeKind={setInboxKind}
+              onChangeDevice={setInboxDevice}
+              onChangeQuery={setInboxQuery}
+              onCreateNote={async (title, body, tags) => {
+                await bridgeApi.createInboxNote(title, body, tags);
+                await refreshInbox();
+              }}
+              onTogglePin={async (item) => {
+                await bridgeApi.toggleInboxPin(item.id, !item.pinned);
+                await refreshInbox();
+              }}
+              onToggleArchive={async (item) => {
+                await bridgeApi.setInboxArchived(item.id, !item.archived);
+                await refreshInbox();
+              }}
+              onUpdateTags={async (item, tags) => {
+                await bridgeApi.updateInboxTags(item.id, tags);
+                await refreshInbox();
+              }}
+              onTrash={async (item) => {
+                await bridgeApi.trashInboxItem(item.id);
+                await refreshInbox();
+              }}
+              onRestore={async (item) => {
+                await bridgeApi.restoreInboxItem(item.id);
+                await refreshInbox();
+              }}
+              onEmptyTrash={async () => {
+                await bridgeApi.emptyInboxTrash();
+                await refreshInbox();
+              }}
+              onRevealFile={async (path) => {
+                await bridgeApi.openTransferLocation(path);
+              }}
+            />
           )}
 
           {/* TRANSFERS VIEW */}

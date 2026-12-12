@@ -3,6 +3,8 @@ import type {
   ClipboardEntry,
   DiagnosticReport,
   DiscoveredPeer,
+  InboxFilter,
+  InboxItem,
   LocalIdentityInfo,
   PairResponse,
   PendingSession,
@@ -68,5 +70,14 @@ export const bridgeApi = {
   isClipboardPaused: () => invoke<boolean>('IsClipboardPaused'),
   listClipboardHistory: (limit = 50) => invoke<ClipboardEntry[]>('ListClipboardHistory', limit),
   listAuditLogs: (limit = 50) => invoke<AuditLogEntry[]>('ListAuditLogs', limit),
+  listInboxItems: (filter: InboxFilter) => invoke<InboxItem[]>('ListInboxItems', filter),
+  createInboxNote: (title: string, body: string, tags: string[]) =>
+    invoke<InboxItem>('CreateInboxNote', title, body, tags),
+  toggleInboxPin: (id: string, pinned: boolean) => invoke<void>('ToggleInboxPin', id, pinned),
+  setInboxArchived: (id: string, archived: boolean) => invoke<void>('SetInboxArchived', id, archived),
+  updateInboxTags: (id: string, tags: string[]) => invoke<void>('UpdateInboxTags', id, tags),
+  trashInboxItem: (id: string) => invoke<void>('TrashInboxItem', id),
+  restoreInboxItem: (id: string) => invoke<void>('RestoreInboxItem', id),
+  emptyInboxTrash: () => invoke<number>('EmptyInboxTrash'),
   openTransferLocation: (targetPath: string) => invoke<void>('OpenTransferLocation', targetPath),
 };
