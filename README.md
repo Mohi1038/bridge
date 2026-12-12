@@ -38,6 +38,7 @@ Prebuilt binaries are published on the [**Releases**](https://github.com/Mohi103
 | Area | What Bridge Delivers |
 | :--- | :--- |
 | **Bridge Inbox** | Unified cross-device timeline for files, links, notes, code snippets, and Android Share Sheet captures (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`) with tags, pinning, archiving, and trash recovery. |
+| **Scan to Desktop** | Android document scanner (edge detection, perspective correction, multi-page PDF) with **on-device OCR**, so scans arrive on your computer as searchable `scanned` Inbox documents. See [`docs/document-scanning.md`](docs/document-scanning.md). |
 | **Context Handoff** | Structured `/v1/handoff` packages carrying URLs or files, page titles, selected excerpts, notes, tags, and instant destination open/reveal. |
 | **Universal Search & Intelligence** | Instant local **SQLite FTS5** search (`Cmd/Ctrl+K`, `< 10ms` across 10,000 items) across Inbox, Handoffs, Clipboard, Transfers, and Devices, plus local entity recognition and plain-text/Markdown/JSON/CSV/code indexing. |
 | **Bridge Automate** | Safe, loop-guarded **Trigger → Condition → Action** rules (`transfer_completed`, `inbox_item_received`, `handoff_received`, `device_online`) with built-in templates and execution logs. |
