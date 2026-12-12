@@ -87,6 +87,8 @@ class BridgeRepository(private val context: Context) {
                 put("conflictPolicy", next.conflictPolicy)
                 put("autoAcceptTrusted", next.autoAcceptTrusted)
                 put("clipboardSync", next.clipboardSync)
+                put("remoteRelayEnabled", next.remoteRelayEnabled)
+                put("relayServerUrl", next.relayServerUrl)
             }
             settingsFile.writeText(obj.toString())
         }
@@ -604,8 +606,22 @@ class BridgeRepository(private val context: Context) {
                 conflictPolicy = o.optString("conflictPolicy", "rename"),
                 autoAcceptTrusted = o.optBoolean("autoAcceptTrusted", false),
                 clipboardSync = o.optBoolean("clipboardSync", false),
+                remoteRelayEnabled = o.optBoolean("remoteRelayEnabled", false),
+                relayServerUrl = o.optString("relayServerUrl", ""),
             )
         }.getOrElse { AppSettings(deviceName = defaultName) }
+    }
+
+    fun classifyTransport(host: String): String {
+        val clean = host.trim()
+        if (clean.contains("relay.bridge.internal") || clean == "relay") return "Relay"
+        val parts = clean.split(".")
+        if (parts.size == 4) {
+            val a = parts[0].toIntOrNull() ?: -1
+            val b = parts[1].toIntOrNull() ?: -1
+            if (a == 100 && b in 64..127) return "VPN"
+        }
+        return "LAN"
     }
 
     private fun loadDevices(): List<TrustedDevice> {

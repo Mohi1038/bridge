@@ -12,6 +12,7 @@ import dev.bridge.app.data.QrPairingPayload
 import dev.bridge.app.data.TransferItemState
 import dev.bridge.app.data.TransferRecord
 import dev.bridge.app.data.TrustedDevice
+import dev.bridge.app.relay.RelayTunnelManager
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -19,11 +20,15 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.InputStream
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 
 /**
  * Outbound BRIDGE/1 client for QR/manual pairing, resumable chunked file & folder transfers,
@@ -39,16 +44,77 @@ class BridgeClient(
     }
 
     private val cancelReasons = ConcurrentHashMap<String, String>() // transferId -> "paused" | "cancelled"
+    @Volatile var relayManager: RelayTunnelManager? = null
+
+    private fun peerBaseUrl(peer: TrustedDevice): String =
+        if (peer.lastIp.isNotBlank() && peer.port > 0) "https://${peer.lastIp}:${peer.port}" else "https://relay.bridge.internal:443"
 
     private fun tlsClient(expectedDeviceId: String?, expectedCertSha256: String?): OkHttpClient {
         val (sslCtx, tm) = identity.buildPinnedSSLContext(expectedDeviceId, expectedCertSha256)
-        return OkHttpClient.Builder()
+        val builder = OkHttpClient.Builder()
             .sslSocketFactory(sslCtx.socketFactory, tm)
             .hostnameVerifier { _, _ -> true }
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
-            .build()
+
+        if (!expectedDeviceId.isNullOrBlank()) {
+            builder.socketFactory(object : SocketFactory() {
+                override fun createSocket(): Socket = FallbackRelaySocket(expectedDeviceId)
+                override fun createSocket(host: String, port: Int): Socket = connectDirectOrRelay(host, port, expectedDeviceId)
+                override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+                    connectDirectOrRelay(host, port, expectedDeviceId)
+                override fun createSocket(host: InetAddress, port: Int): Socket =
+                    connectDirectOrRelay(host.hostAddress ?: "", port, expectedDeviceId)
+                override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
+                    connectDirectOrRelay(address.hostAddress ?: "", port, expectedDeviceId)
+            })
+        }
+        return builder.build()
+    }
+
+    private fun connectDirectOrRelay(host: String, port: Int, peerDeviceId: String): Socket {
+        if (host != "relay.bridge.internal") {
+            val s = Socket()
+            val direct = runCatching {
+                s.connect(InetSocketAddress(host, port), 2200)
+                s
+            }
+            if (direct.isSuccess) return direct.getOrThrow()
+            runCatching { s.close() }
+        }
+        val rm = relayManager
+        if (rm != null && repo.getSettings().remoteRelayEnabled) {
+            return rm.openTunnelSocket(peerDeviceId)
+        }
+        throw java.io.IOException("Direct connection to $host:$port failed and remote relay is disabled")
+    }
+
+    private inner class FallbackRelaySocket(private val peerDeviceId: String) : Socket() {
+        private var relayDelegate: Socket? = null
+
+        override fun connect(endpoint: java.net.SocketAddress?, timeout: Int) {
+            val inet = endpoint as? InetSocketAddress
+            val host = inet?.hostString.orEmpty()
+            if (host != "relay.bridge.internal" && inet != null) {
+                val direct = runCatching { super.connect(endpoint, 2200) }
+                if (direct.isSuccess) return
+            }
+            val rm = relayManager
+            if (rm != null && repo.getSettings().remoteRelayEnabled) {
+                relayDelegate = rm.openTunnelSocket(peerDeviceId)
+                return
+            }
+            throw java.io.IOException("Direct connection failed and remote relay is disabled")
+        }
+
+        override fun getInputStream() = relayDelegate?.inputStream ?: super.getInputStream()
+        override fun getOutputStream() = relayDelegate?.outputStream ?: super.getOutputStream()
+        override fun isConnected() = relayDelegate?.isConnected ?: super.isConnected()
+        override fun isClosed() = relayDelegate?.isClosed ?: super.isClosed()
+        override fun close() {
+            relayDelegate?.close() ?: super.close()
+        }
     }
 
     fun buildQrUri(endpoints: List<String>, nonce: String, expiresAtSec: Long): String {
@@ -167,7 +233,7 @@ class BridgeClient(
             runCatching {
                 val client = tlsClient(peer.deviceId, peer.certSha256)
                 val req = Request.Builder()
-                    .url("https://${peer.lastIp}:${peer.port}/v1/transfers/$transferId/cancel")
+                    .url("${peerBaseUrl(peer)}/v1/transfers/$transferId/cancel")
                     .post(ByteArray(0).toRequestBody(null))
                     .build()
                 client.newCall(req).execute().close()
@@ -240,7 +306,7 @@ class BridgeClient(
     private fun streamTransfer(resolver: ContentResolver, trInitial: TransferRecord, peer: TrustedDevice) {
         var tr = trInitial
         val client = tlsClient(peer.deviceId, peer.certSha256)
-        val baseUrl = "https://${peer.lastIp}:${peer.port}"
+        val baseUrl = peerBaseUrl(peer)
 
         try {
             val itemsJson = JSONArray()
@@ -421,7 +487,7 @@ class BridgeClient(
         repo.upsertTransfer(tr)
 
         val client = tlsClient(peer.deviceId, peer.certSha256)
-        val baseUrl = "https://${peer.lastIp}:${peer.port}"
+        val baseUrl = peerBaseUrl(peer)
         val initBody = JSONObject().apply {
             put("transferId", transferId)
             put("senderDeviceId", identity.deviceId)
@@ -470,7 +536,7 @@ class BridgeClient(
             put("sentAt", System.currentTimeMillis())
         }
         val req = Request.Builder()
-            .url("https://${peer.lastIp}:${peer.port}/v1/clipboard")
+            .url("${peerBaseUrl(peer)}/v1/clipboard")
             .post(payload.toString().toRequestBody("application/json".toMediaType()))
             .build()
         client.newCall(req).execute().use { r ->
@@ -533,7 +599,7 @@ class BridgeClient(
             put("createdAt", pkg.createdAt)
         }
         val req = Request.Builder()
-            .url("https://${peer.lastIp}:${peer.port}/v1/handoff")
+            .url("${peerBaseUrl(peer)}/v1/handoff")
             .post(payload.toString().toRequestBody("application/json".toMediaType()))
             .build()
         client.newCall(req).execute().use { r ->

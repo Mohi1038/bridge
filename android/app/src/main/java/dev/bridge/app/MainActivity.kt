@@ -50,6 +50,7 @@ import dev.bridge.app.crypto.BridgeIdentity
 import dev.bridge.app.data.*
 import dev.bridge.app.discovery.DiscoveredDevice
 import dev.bridge.app.discovery.NsdDiscoveryManager
+import dev.bridge.app.relay.RelayTunnelManager
 import dev.bridge.app.server.BridgeHttpServer
 import dev.bridge.app.service.BridgeTransferService
 import dev.bridge.app.transfer.BridgeClient
@@ -73,6 +74,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var client: BridgeClient
     private lateinit var server: BridgeHttpServer
     private lateinit var discovery: NsdDiscoveryManager
+    private lateinit var relayManager: RelayTunnelManager
 
     private val incomingApprovalState = mutableStateOf<TransferRecord?>(null)
     private val pendingSharedUrisState = mutableStateOf<List<Uri>>(emptyList())
@@ -104,6 +106,8 @@ class MainActivity : ComponentActivity() {
             },
         )
         server.start()
+        relayManager = RelayTunnelManager(identity, repo, server)
+        client.relayManager = relayManager
 
         clipListener = ClipboardManager.OnPrimaryClipChangedListener {
             val cfg = repo.getSettings()
@@ -122,6 +126,7 @@ class MainActivity : ComponentActivity() {
         }.also { clipboardManager.addPrimaryClipChangedListener(it) }
 
         val cfg = repo.getSettings()
+        relayManager.configure(cfg.remoteRelayEnabled, cfg.relayServerUrl)
         discovery = NsdDiscoveryManager(this, identity.deviceId, cfg.deviceName, cfg.listenPort)
         BridgeTransferService.start(this)
         discovery.start()
@@ -141,6 +146,7 @@ class MainActivity : ComponentActivity() {
                     client = client,
                     server = server,
                     discovery = discovery,
+                    relayManager = relayManager,
                     incomingApproval = incomingApprovalState.value,
                     pendingSharedUris = pendingSharedUrisState.value,
                     pendingSharedText = pendingSharedTextState.value,
@@ -203,6 +209,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         clipListener?.let { clipboardManager.removePrimaryClipChangedListener(it) }
         activityScope.cancel()
+        relayManager.stop()
         discovery.stop()
         server.stop()
         super.onDestroy()
@@ -216,6 +223,7 @@ private fun BridgeAppScreen(
     client: BridgeClient,
     server: BridgeHttpServer,
     discovery: NsdDiscoveryManager,
+    relayManager: RelayTunnelManager,
     incomingApproval: TransferRecord?,
     pendingSharedUris: List<Uri>,
     pendingSharedText: String,
@@ -239,6 +247,7 @@ private fun BridgeAppScreen(
     val auditLogs by repo.auditLogs.collectAsState()
     val settings by repo.settings.collectAsState()
     val clipboardPaused by repo.clipboardPaused.collectAsState()
+    val relayConnected by relayManager.connected.collectAsState()
 
     val activeTrusted = remember(trustedDevices) { trustedDevices.filter { !it.revoked } }
     var selectedDeviceId by remember { mutableStateOf("") }
@@ -413,6 +422,8 @@ private fun BridgeAppScreen(
                     trusted = activeTrusted,
                     discovered = discoveredPeers,
                     handoffs = handoffs,
+                    relayReady = settings.remoteRelayEnabled && relayConnected,
+                    classifyTransport = { repo.classifyTransport(it) },
                     selectedId = targetDevice?.deviceId.orEmpty(),
                     pendingSharedCount = pendingSharedUris.size,
                     pendingSharedText = pendingSharedText,
@@ -582,6 +593,7 @@ private fun BridgeAppScreen(
         SettingsModal(
             settings = settings,
             identity = identity,
+            relayConnected = relayConnected,
             auditLogs = auditLogs,
             automationRules = automationRules,
             automationRuns = automationRuns,
@@ -590,7 +602,10 @@ private fun BridgeAppScreen(
             onSaveRule = { r -> repo.saveAutomationRule(r) },
             onRespondRun = { id, ok -> repo.respondAutomationRun(id, ok) },
             onDismiss = { showSettingsDialog = false },
-            onSave = { repo.updateSettings(it) },
+            onSave = { next ->
+                repo.updateSettings(next)
+                relayManager.configure(next.remoteRelayEnabled, next.relayServerUrl)
+            },
         )
     }
 
@@ -654,6 +669,8 @@ private fun HomeSection(
     trusted: List<TrustedDevice>,
     discovered: List<DiscoveredDevice>,
     handoffs: List<HandoffPackageRecord>,
+    relayReady: Boolean,
+    classifyTransport: (String) -> String,
     selectedId: String,
     pendingSharedCount: Int,
     pendingSharedText: String,
@@ -781,7 +798,12 @@ private fun HomeSection(
                     ) {
                         Column {
                             Text(dev.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = BridgeColors.TextPrimary)
-                            Text("${if (online) "Online" else "Saved"} · ${dev.os} · ${dev.lastIp}:${dev.port}", fontSize = 11.sp, color = BridgeColors.TextSecondary)
+                            val pathLabel = when {
+                                online -> classifyTransport(dev.lastIp)
+                                relayReady -> "Relay Ready"
+                                else -> "Saved"
+                            }
+                            Text("${if (online) "Online ($pathLabel)" else pathLabel} · ${dev.os} · ${dev.lastIp.ifBlank { "relay" }}", fontSize = 11.sp, color = BridgeColors.TextSecondary)
                         }
                         Text(
                             if (isSelected) "Selected" else "Select",
@@ -1688,6 +1710,7 @@ private fun SendTextModal(target: TrustedDevice?, onDismiss: () -> Unit, onSend:
 private fun SettingsModal(
     settings: AppSettings,
     identity: BridgeIdentity,
+    relayConnected: Boolean,
     auditLogs: List<AuditLogRecord>,
     automationRules: List<AutomationRuleRecord>,
     automationRuns: List<AutomationRunRecord>,
@@ -1702,6 +1725,8 @@ private fun SettingsModal(
     var autoAccept by remember { mutableStateOf(settings.autoAcceptTrusted) }
     var clipSync by remember { mutableStateOf(settings.clipboardSync) }
     var conflictPolicy by remember { mutableStateOf(settings.conflictPolicy) }
+    var relayEnabled by remember { mutableStateOf(settings.remoteRelayEnabled) }
+    var relayUrl by remember { mutableStateOf(settings.relayServerUrl) }
     var tab by remember { mutableIntStateOf(0) }
     val policies = listOf("rename", "skip", "replace", "keep_both")
     val fmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.US) }
@@ -1735,6 +1760,23 @@ private fun SettingsModal(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Clipboard sync (opt-in)", fontSize = 12.sp, color = BridgeColors.TextPrimary)
                         Switch(checked = clipSync, onCheckedChange = { clipSync = it })
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Remote Relay (opt-in, TLS 1.3 passthrough)", fontSize = 12.sp, color = BridgeColors.TextPrimary)
+                        Switch(checked = relayEnabled, onCheckedChange = { relayEnabled = it })
+                    }
+                    if (relayEnabled) {
+                        OutlinedTextField(
+                            value = relayUrl,
+                            onValueChange = { relayUrl = it },
+                            label = { Text("Relay Server URL (https://...)") },
+                            singleLine = true,
+                        )
+                        Text(
+                            text = if (relayConnected) "Status: Connected to zero-knowledge relay" else "Status: Disconnected / Save to connect",
+                            fontSize = 11.sp,
+                            color = if (relayConnected) BridgeColors.Success else BridgeColors.TextSecondary,
+                        )
                     }
                     Text("Duplicate File Policy", fontSize = 11.sp, color = BridgeColors.TextSecondary)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1836,6 +1878,8 @@ private fun SettingsModal(
                         autoAcceptTrusted = autoAccept,
                         clipboardSync = clipSync,
                         conflictPolicy = conflictPolicy,
+                        remoteRelayEnabled = relayEnabled,
+                        relayServerUrl = relayUrl.trim(),
                     ))
                     onDismiss()
                 },

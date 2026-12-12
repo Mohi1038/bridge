@@ -74,6 +74,8 @@ data class AppSettings(
     val conflictPolicy: String = "rename",
     val autoAcceptTrusted: Boolean = false,
     val clipboardSync: Boolean = false,
+    val remoteRelayEnabled: Boolean = false,
+    val relayServerUrl: String = "",
 )
 
 data class QrPairingPayload(

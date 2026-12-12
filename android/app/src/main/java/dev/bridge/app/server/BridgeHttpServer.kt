@@ -107,14 +107,33 @@ class BridgeHttpServer(
         serverSocket = null
     }
 
-    private fun handleSocket(sock: SSLSocket) {
+    fun acceptRelayedSocket(rawSocket: java.net.Socket) {
+        if (!running) {
+            runCatching { rawSocket.close() }
+            return
+        }
+        executor.execute {
+            runCatching {
+                val (ctx, _) = identity.buildPinnedSSLContext(null, null)
+                val sslSock = ctx.socketFactory.createSocket(rawSocket, "bridge.relay", 443, true) as SSLSocket
+                sslSock.useClientMode = false
+                sslSock.enabledProtocols = arrayOf("TLSv1.3")
+                sslSock.wantClientAuth = true
+                handleSocket(sslSock, isRelayed = true)
+            }.onFailure {
+                runCatching { rawSocket.close() }
+            }
+        }
+    }
+
+    private fun handleSocket(sock: SSLSocket, isRelayed: Boolean = false) {
         sock.use { s ->
             s.soTimeout = 30_000
             runCatching {
                 s.startHandshake()
                 val input = BufferedInputStream(s.inputStream, 64 * 1024)
                 val out = s.outputStream
-                val remoteIp = s.inetAddress.hostAddress ?: ""
+                val remoteIp = if (isRelayed) "" else (s.inetAddress.hostAddress ?: "")
                 val peerCert = runCatching {
                     s.session.peerCertificates.firstOrNull() as? X509Certificate
                 }.getOrNull()

@@ -149,6 +149,13 @@ class BridgeIdentity private constructor(
         return listOf(u.substring(0, 4), u.substring(4, 8), u.substring(8, 12), u.substring(12, 16)).joinToString(" · ")
     }
 
+    fun signAsn1(payload: ByteArray): ByteArray {
+        val sig = java.security.Signature.getInstance("SHA256withECDSA")
+        sig.initSign(keyPair.private)
+        sig.update(payload)
+        return sig.sign()
+    }
+
     /**
      * Builds an SSLContext + TrustManager enforcing TLS 1.3 certificate pinning against
      * expectedCertSha256 and bridge:// SAN binding.
