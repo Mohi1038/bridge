@@ -165,6 +165,14 @@ func (a *App) ReindexUniversalSearch() error {
 	return a.engine.ReindexUniversalSearch()
 }
 
+func (a *App) AnalyzeInboxItem(id string) (bridge.AnalysisResult, error) {
+	return a.engine.AnalyzeInboxItem(id)
+}
+
+func (a *App) FindRelatedInboxItems(id string, limit int) ([]bridge.InboxItem, error) {
+	return a.engine.FindRelatedInboxItems(id, limit)
+}
+
 func (a *App) OpenSafeURL(rawURL string) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {

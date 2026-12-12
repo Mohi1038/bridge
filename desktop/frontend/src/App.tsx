@@ -881,6 +881,14 @@ export function App() {
               onRevealFile={async (path) => {
                 await bridgeApi.openTransferLocation(path);
               }}
+              onAnalyzeItem={async (id) => {
+                if (!isWailsRuntime()) return null;
+                return await bridgeApi.analyzeInboxItem(id);
+              }}
+              onFindRelated={async (id) => {
+                if (!isWailsRuntime()) return [];
+                return await bridgeApi.findRelatedInboxItems(id, 4);
+              }}
             />
           )}
 

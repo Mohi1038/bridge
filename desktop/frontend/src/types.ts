@@ -236,3 +236,12 @@ export interface SearchResult {
   createdAt: number;
   score: number;
 }
+
+export interface AnalysisResult {
+  urls: string[];
+  emails: string[];
+  phones: string[];
+  dates: string[];
+  suggestedTags: string[];
+  summary: string;
+}

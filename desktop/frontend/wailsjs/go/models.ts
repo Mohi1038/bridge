@@ -126,6 +126,33 @@ export namespace discovery {
 
 }
 
+export namespace intel {
+	
+	export class AnalysisResult {
+	    urls: string[];
+	    emails: string[];
+	    phones: string[];
+	    dates: string[];
+	    suggestedTags: string[];
+	    summary: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AnalysisResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.urls = source["urls"];
+	        this.emails = source["emails"];
+	        this.phones = source["phones"];
+	        this.dates = source["dates"];
+	        this.suggestedTags = source["suggestedTags"];
+	        this.summary = source["summary"];
+	    }
+	}
+
+}
+
 export namespace pairing {
 	
 	export class PairResponse {

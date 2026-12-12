@@ -1,4 +1,5 @@
 import type {
+  AnalysisResult,
   AuditLogEntry,
   ClipboardEntry,
   DiagnosticReport,
@@ -98,6 +99,8 @@ export const bridgeApi = {
   saveHandoffToInbox: (id: string) => invoke<InboxItem>('SaveHandoffToInbox', id),
   searchUniversal: (q: SearchQuery) => invoke<SearchResult[]>('SearchUniversal', q),
   reindexUniversalSearch: () => invoke<void>('ReindexUniversalSearch'),
+  analyzeInboxItem: (id: string) => invoke<AnalysisResult>('AnalyzeInboxItem', id),
+  findRelatedInboxItems: (id: string, limit = 5) => invoke<InboxItem[]>('FindRelatedInboxItems', id, limit),
   openSafeURL: (rawUrl: string) => invoke<void>('OpenSafeURL', rawUrl),
   openTransferLocation: (targetPath: string) => invoke<void>('OpenTransferLocation', targetPath),
 };

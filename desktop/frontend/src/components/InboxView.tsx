@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   Code2,
@@ -18,7 +18,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { formatBytes, formatRelativeTime } from '../lib/format';
-import type { InboxItem, InboxViewMode, TrustedDevice } from '../types';
+import type { AnalysisResult, InboxItem, InboxViewMode, TrustedDevice } from '../types';
 
 interface InboxViewProps {
   items: InboxItem[];
@@ -39,6 +39,8 @@ interface InboxViewProps {
   onRestore: (item: InboxItem) => Promise<void>;
   onEmptyTrash: () => Promise<void>;
   onRevealFile: (path: string) => Promise<void>;
+  onAnalyzeItem: (id: string) => Promise<AnalysisResult | null>;
+  onFindRelated: (id: string) => Promise<InboxItem[]>;
 }
 
 const KIND_FILTERS = [
@@ -106,6 +108,8 @@ export function InboxView({
   onRestore,
   onEmptyTrash,
   onRevealFile,
+  onAnalyzeItem,
+  onFindRelated,
 }: InboxViewProps) {
   const [selectedId, setSelectedId] = useState<string>('');
   const [composerOpen, setComposerOpen] = useState(false);
@@ -114,11 +118,31 @@ export function InboxView({
   const [noteTagsRaw, setNoteTagsRaw] = useState('');
   const [tagDraft, setTagDraft] = useState('');
   const [copiedId, setCopiedId] = useState('');
+  const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
+  const [related, setRelated] = useState<InboxItem[]>([]);
 
   const selected = useMemo(() => {
     if (!items.length) return null;
     return items.find((i) => i.id === selectedId) ?? items[0];
   }, [items, selectedId]);
+
+  useEffect(() => {
+    if (!selected?.id) {
+      setAnalysis(null);
+      setRelated([]);
+      return;
+    }
+    let cancelled = false;
+    void Promise.all([onAnalyzeItem(selected.id), onFindRelated(selected.id)]).then(([a, r]) => {
+      if (!cancelled) {
+        setAnalysis(a);
+        setRelated(r ?? []);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [onAnalyzeItem, onFindRelated, selected?.id]);
 
   const handleSaveNote = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -494,6 +518,84 @@ export function InboxView({
                     )}
                   </div>
                 </div>
+
+                {/* Local Entity Recognition & Suggested Tags */}
+                {analysis &&
+                  (analysis.emails.length > 0 ||
+                    analysis.phones.length > 0 ||
+                    analysis.dates.length > 0 ||
+                    analysis.suggestedTags.some((t) => !selected.tags.includes(t))) && (
+                    <div className="space-y-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs">
+                      <div className="text-[11px] font-medium text-[var(--text-secondary)]">
+                        Detected Locally
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {analysis.emails.map((em) => (
+                          <button
+                            key={em}
+                            type="button"
+                            onClick={() => void navigator.clipboard.writeText(em)}
+                            className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                            title="Copy email"
+                          >
+                            {em}
+                          </button>
+                        ))}
+                        {analysis.phones.map((ph) => (
+                          <button
+                            key={ph}
+                            type="button"
+                            onClick={() => void navigator.clipboard.writeText(ph)}
+                            className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                            title="Copy phone"
+                          >
+                            {ph}
+                          </button>
+                        ))}
+                        {analysis.dates.map((dt) => (
+                          <span
+                            key={dt}
+                            className="rounded border border-[var(--border-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                          >
+                            {dt}
+                          </span>
+                        ))}
+                        {analysis.suggestedTags
+                          .filter((t) => !selected.tags.includes(t))
+                          .map((t) => (
+                            <button
+                              key={t}
+                              type="button"
+                              onClick={() => void onUpdateTags(selected, [...selected.tags, t])}
+                              className="rounded border border-dashed border-[var(--border-subtle)] px-2 py-0.5 text-[11px] text-[var(--accent-success)] hover:border-[var(--accent-success)]"
+                            >
+                              + #{t}
+                            </button>
+                          ))}
+                      </div>
+                    </div>
+                  )}
+
+                {/* Related Items */}
+                {related.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-medium text-[var(--text-secondary)]">
+                      Related in Inbox
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {related.map((rel) => (
+                        <button
+                          key={rel.id}
+                          type="button"
+                          onClick={() => setSelectedId(rel.id)}
+                          className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                        >
+                          {rel.title}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Action Footer */}
