@@ -17,7 +17,7 @@
 
 ---
 
-**Bridge** is a local-first, privacy-focused cross-platform device connectivity application combining LocalSend-style LAN file sharing, KDE Connect-style persistent pairing, and AirDrop-level immediacy—without accounts, ads, telemetry, or cloud relays.
+**Bridge** is a local-first, privacy-focused cross-platform personal device operating layer combining resilient file sharing, a unified cross-device **Inbox**, structured **Context Handoff**, instant **Universal Search**, **Trigger → Condition → Action Automation**, and an **opt-in zero-knowledge TLS 1.3 relay**—without mandatory accounts, ads, or telemetry.
 
 ## Downloads
 
@@ -37,12 +37,15 @@ Prebuilt binaries are published on the [**Releases**](https://github.com/Mohi103
 
 | Area | What Bridge Delivers |
 | :--- | :--- |
-| **Resumable Transfers** | `4 MiB` chunked HTTP streaming with SQLite chunk bitmaps, per-chunk `X-Chunk-SHA256`, full-file SHA-256 verification, and exponential-backoff retries. |
+| **Bridge Inbox** | Unified cross-device timeline for files, links, notes, code snippets, and Android Share Sheet captures (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`) with tags, pinning, archiving, and trash recovery. |
+| **Context Handoff** | Structured `/v1/handoff` packages carrying URLs or files, page titles, selected excerpts, notes, tags, and instant destination open/reveal. |
+| **Universal Search & Intelligence** | Instant local **SQLite FTS5** search (`Cmd/Ctrl+K`, `< 10ms` across 10,000 items) across Inbox, Handoffs, Clipboard, Transfers, and Devices, plus local entity recognition and plain-text/Markdown/JSON/CSV/code indexing. |
+| **Bridge Automate** | Safe, loop-guarded **Trigger → Condition → Action** rules (`transfer_completed`, `inbox_item_received`, `handoff_received`, `device_online`) with built-in templates and execution logs. |
+| **Resumable Transfers** | `4 MiB` chunked HTTP streaming with SQLite chunk bitmaps, per-chunk `X-Chunk-SHA256`, full-file SHA-256 verification, folder preservation, pause/resume/cancel, and exponential-backoff retries. |
 | **Conflict Resolution** | Explicit duplicate handling (`Rename`, `Skip`, `Replace`, `Keep Both` with identical-SHA256 deduplication) plus atomic `.bridgepart` staging. |
-| **Zero-Trust LAN Security** | Strict **TLS 1.3** mutual authentication (**mTLS**), **ECDSA P-256** device identities bound to `bridge://<deviceId>` SAN URIs, single-use QR pairing URIs, and **HKDF-SHA256** 6-digit SAS verification. |
-| **Discovery & Fallbacks** | `_bridge._tcp.local.` mDNS/DNS-SD discovery paired with manual IP probing, live TCP/TLS 1.3 diagnostics, and QR URI endpoints. |
-| **Opt-In Clipboard Sync** | Explicit per-device permission, pause switch, 16-hash anti-loop ring buffer, and automatic blocking of OTPs, API tokens, JWTs, PEM keys, and password managers. |
-| **Background Reliability** | Android `ForegroundService` (`WakeLock` + `WifiLock`) and `MediaStore` saving to `Downloads/Bridge/`; desktop background hide-on-close lifecycle. |
+| **Zero-Trust mTLS Security** | Strict **TLS 1.3** mutual authentication (**mTLS**), **ECDSA P-256** device identities bound to `bridge://<deviceId>` SAN URIs, single-use QR pairing URIs, **HKDF-SHA256** 6-digit SAS verification, and security audit logs. |
+| **Opt-In Clipboard Sync** | Automatic OS clipboard watcher (`pbpaste` / PowerShell / `wl-paste` / `xclip`) + Android sync with per-device permission, pause switch, 16-hash anti-loop ring buffer, and sensitive secret/OTP blocking. |
+| **Cross-Network & Zero-Knowledge Relay** | Direct LAN first, automatic Tailscale/WireGuard VPN (`100.64.0.0/10`) classification, and an optional self-hostable **zero-knowledge TCP/TLS 1.3 passthrough relay** (`-relay-server`) where peers terminate end-to-end mTLS directly with each other. |
 
 ---
 
@@ -60,21 +63,24 @@ flowchart LR
         Service --> Media["MediaStore Downloads/Bridge"]
     end
 
-    Engine <-- "mDNS (_bridge._tcp.local.)" --> Service
-    Engine <-- "TLS 1.3 mTLS · Chunked HTTPS + WebSocket" --> Service
+    Engine <-- "mDNS (_bridge._tcp.local.) / VPN" --> Service
+    Engine <-- "TLS 1.3 mTLS · Transfers · Inbox · Handoff" --> Service
+    Engine -. "Opt-In Zero-Knowledge Passthrough" .-> Relay["Self-Hosted Relay (-relay-server)"]
+    Relay -. "End-to-End TLS 1.3 mTLS" .-> Service
 ```
 
 ### Repository Layout
 
-- [`core/`](core/) — Pure Go engine (`crypto`, `storage`, `discovery`, `pairing`, `transfer`, `clipboard`, `server`, `pkg/bridge`, and headless `cmd/bridge`).
-- [`desktop/`](desktop/) — Cross-platform Wails v2 application (`macOS`, `Windows`, `Linux`) with React 19, TypeScript, and Tailwind CSS.
-- [`android/`](android/) — Kotlin + Jetpack Compose Android companion app with embedded TLS 1.3 receiver, `NsdManager`, and CameraX QR scanner.
+- [`core/`](core/) — Pure Go engine (`crypto`, `storage`, `discovery`, `pairing`, `transfer`, `clipboard`, `inbox`, `handoff`, `intel`, `search`, `automate`, `relay`, `server`, `pkg/bridge`, and CLI/daemon `cmd/bridge`).
+- [`desktop/`](desktop/) — Cross-platform Wails v2 application (`macOS`, `Windows`, `Linux`) with React 19, TypeScript, and Tailwind CSS (`Home`, `Inbox`, `Handoff`, `Clipboard`, `Automate`, `Devices`, `Activity`, and `Cmd/Ctrl+K` Universal Search).
+- [`android/`](android/) — Kotlin + Jetpack Compose Android companion app with embedded TLS 1.3 receiver, Share Sheet capture, resumable chunk tracking, `RelayTunnelManager`, `NsdManager`, and CameraX QR scanner.
 - [`docs/protocol-v1.md`](docs/protocol-v1.md) — `BRIDGE/1` wire protocol, QR payload, and chunk bitmap specification.
-- [`docs/threat-model.md`](docs/threat-model.md) — Threat model, cryptographic design, path-traversal containment, and clipboard protections.
+- [`docs/remote-connectivity.md`](docs/remote-connectivity.md) — Direct LAN, VPN/Tailnet, and Zero-Knowledge TLS 1.3 Relay architecture, self-hosting guide, and operational cost profile.
+- [`docs/threat-model.md`](docs/threat-model.md) — Threat model, cryptographic design, zero-knowledge relay guarantees, path-traversal containment, and clipboard protections.
 
 ---
 
-## Headless Node (GitHub Package)
+## Headless Node & Self-Hosted Relay
 
 Run a headless Bridge receiver/peer on Linux, a NAS, or a home server via the published GitHub Container Registry package:
 
@@ -84,6 +90,14 @@ docker run -d --name bridge-node \
   -v bridge_data:/data \
   -v ~/Downloads/Bridge:/downloads \
   ghcr.io/mohi1038/bridge:latest --auto-accept
+```
+
+Or run the standalone **zero-knowledge encrypted relay** on any VPS for cross-network transfers when devices are off the same LAN (the relay splices raw TCP streams and never terminates inner device mTLS 1.3):
+
+```bash
+./bridge -relay-server :8443 \
+  -relay-tls-cert /etc/letsencrypt/live/relay.example.com/fullchain.pem \
+  -relay-tls-key  /etc/letsencrypt/live/relay.example.com/privkey.pem
 ```
 
 ---
