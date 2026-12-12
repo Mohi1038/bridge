@@ -233,6 +233,28 @@ export namespace pairing {
 
 export namespace storage {
 	
+	export class AuditLogEntry {
+	    id: number;
+	    eventType: string;
+	    actorDeviceId: string;
+	    summary: string;
+	    severity: string;
+	    createdAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new AuditLogEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.eventType = source["eventType"];
+	        this.actorDeviceId = source["actorDeviceId"];
+	        this.summary = source["summary"];
+	        this.severity = source["severity"];
+	        this.createdAt = source["createdAt"];
+	    }
+	}
 	export class ClipboardEntry {
 	    id: string;
 	    peerDeviceId: string;

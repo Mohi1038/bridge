@@ -34,6 +34,10 @@ export function IsClipboardPaused() {
   return window['go']['main']['App']['IsClipboardPaused']();
 }
 
+export function ListAuditLogs(arg1) {
+  return window['go']['main']['App']['ListAuditLogs'](arg1);
+}
+
 export function ListClipboardHistory(arg1) {
   return window['go']['main']['App']['ListClipboardHistory'](arg1);
 }
@@ -76,6 +80,10 @@ export function ProbeEndpoint(arg1) {
 
 export function PushClipboard(arg1, arg2) {
   return window['go']['main']['App']['PushClipboard'](arg1, arg2);
+}
+
+export function QuitApp() {
+  return window['go']['main']['App']['QuitApp']();
 }
 
 export function RejectPendingPairing(arg1) {

@@ -1,7 +1,8 @@
 import { useEffect, useId, useState } from 'react';
 import { FolderOpen, Shield, X } from 'lucide-react';
-import { bridgeApi } from '../lib/bridgeApi';
-import type { ConflictPolicy, LocalIdentityInfo, Settings } from '../types';
+import { bridgeApi, isWailsRuntime } from '../lib/bridgeApi';
+import { formatRelativeTime } from '../lib/format';
+import type { AuditLogEntry, ConflictPolicy, LocalIdentityInfo, Settings } from '../types';
 
 interface SettingsDialogProps {
   open: boolean;
@@ -29,15 +30,20 @@ export function SettingsDialog({
   const portId = useId();
   const excludedId = useId();
 
+  const [tab, setTab] = useState<'general' | 'audit'>('general');
   const [form, setForm] = useState<Settings>(settings);
   const [excludedText, setExcludedText] = useState(settings.excludedClipboardApps.join(', '));
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
     setForm(settings);
     setExcludedText(settings.excludedClipboardApps.join(', '));
-  }, [settings, open]);
+    if (open && tab === 'audit' && isWailsRuntime()) {
+      void bridgeApi.listAuditLogs(50).then((logs) => setAuditLogs(logs ?? [])).catch(() => {});
+    }
+  }, [settings, open, tab]);
 
   const handleBrowseDir = async () => {
     try {
@@ -82,6 +88,7 @@ export function SettingsDialog({
       aria-labelledby={titleId}
       onClose={(e) => {
         e.currentTarget.returnValue = '';
+        setTab('general');
         onClose();
       }}
     >
@@ -91,7 +98,7 @@ export function SettingsDialog({
             Settings
           </h1>
           <p className="text-xs text-[var(--text-secondary)]">
-            Device identity, storage, transfer policies &amp; privacy
+            Device identity, storage, transfer policies &amp; security audit
           </p>
         </div>
         <button
@@ -104,174 +111,239 @@ export function SettingsDialog({
         </button>
       </div>
 
-      <form onSubmit={handleSave} className="max-h-[75vh] space-y-4 overflow-y-auto p-5">
-        <div className="grid grid-cols-2 gap-3">
+      <div className="flex gap-1 border-b border-[var(--border-subtle)] px-5 pt-2.5">
+        {([
+          ['general', 'General'],
+          ['audit', 'Security Audit Log'],
+        ] as const).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setTab(id)}
+            className={`border-b-2 px-3 pb-2 text-xs font-medium transition-colors ${
+              tab === id
+                ? 'border-[var(--text-primary)] text-[var(--text-primary)]'
+                : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'audit' ? (
+        <div className="max-h-[68vh] space-y-2 overflow-y-auto p-5 text-xs">
+          {auditLogs.length === 0 ? (
+            <p className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 text-[var(--text-secondary)]">
+              No security events recorded yet. Pairings, device revocations, transfer decisions, and blocked sensitive clipboard items appear here.
+            </p>
+          ) : (
+            <ul className="space-y-1.5">
+              {auditLogs.map((log) => (
+                <li
+                  key={log.id}
+                  className="flex items-start justify-between gap-3 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <span
+                      className={`mr-2 inline-block rounded px-1.5 py-0.5 text-[10px] uppercase ${
+                        log.severity === 'critical'
+                          ? 'bg-[var(--accent-danger)]/20 text-[var(--accent-danger)]'
+                          : log.severity === 'warning'
+                            ? 'bg-[var(--accent-warning)]/20 text-[var(--accent-warning)]'
+                            : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {log.eventType}
+                    </span>
+                    <span className="text-[var(--text-primary)]">{log.summary}</span>
+                  </div>
+                  <span className="tabular-nums shrink-0 text-[11px] text-[var(--text-secondary)]">
+                    {formatRelativeTime(log.createdAt)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ) : (
+        <form onSubmit={handleSave} className="max-h-[70vh] space-y-4 overflow-y-auto p-5">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor={aliasId} className="mb-1 block text-xs font-medium text-[var(--text-primary)]">
+                Device Alias
+              </label>
+              <input
+                id={aliasId}
+                type="text"
+                required
+                value={form.deviceName}
+                onChange={(e) => setForm({ ...form, deviceName: e.target.value })}
+                className="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
+              />
+            </div>
+            <div>
+              <label htmlFor={portId} className="mb-1 block text-xs font-medium text-[var(--text-primary)]">
+                Listen Port
+              </label>
+              <input
+                id={portId}
+                type="number"
+                min={1024}
+                max={65535}
+                value={form.port}
+                onChange={(e) => setForm({ ...form, port: Number(e.target.value) || 53317 })}
+                className="mono tabular-nums w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
+              />
+            </div>
+          </div>
+
           <div>
-            <label htmlFor={aliasId} className="mb-1 block text-xs font-medium text-[var(--text-primary)]">
-              Device Alias
+            <label htmlFor={dirId} className="mb-1 block text-xs font-medium text-[var(--text-primary)]">
+              Download Directory
+            </label>
+            <div className="flex gap-2">
+              <input
+                id={dirId}
+                type="text"
+                required
+                value={form.downloadDir}
+                onChange={(e) => setForm({ ...form, downloadDir: e.target.value })}
+                className="mono flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
+              />
+              <button
+                type="button"
+                onClick={handleBrowseDir}
+                className="flex items-center gap-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+              >
+                <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Browse</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor={conflictId} className="mb-1 block text-xs font-medium text-[var(--text-primary)]">
+                Duplicate File Handling
+              </label>
+              <select
+                id={conflictId}
+                value={form.conflictPolicy}
+                onChange={(e) => setForm({ ...form, conflictPolicy: e.target.value as ConflictPolicy })}
+                className="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
+              >
+                <option value="rename">Rename (report (1).pdf)</option>
+                <option value="skip">Skip existing files</option>
+                <option value="keep_both">Keep both (dedup identical SHA-256)</option>
+                <option value="replace">Replace existing file</option>
+              </select>
+            </div>
+
+            <div>
+              <span className="mb-1 block text-xs font-medium text-[var(--text-primary)]">Appearance</span>
+              <div className="flex gap-2">
+                {(['dark', 'light'] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => onThemeChange(mode)}
+                    className={`flex-1 rounded border px-3 py-2 text-xs font-medium capitalize ${
+                      theme === mode
+                        ? 'border-[var(--text-primary)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {mode === 'dark' ? 'Black (Default)' : 'Light'}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs">
+            <label className="flex cursor-pointer items-center justify-between gap-3">
+              <span>Auto-accept transfers from trusted devices</span>
+              <input
+                type="checkbox"
+                checked={form.autoAcceptTrusted}
+                onChange={(e) => setForm({ ...form, autoAcceptTrusted: e.target.checked })}
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between gap-3">
+              <span>Enable automatic clipboard sync (opt-in)</span>
+              <input
+                type="checkbox"
+                checked={form.clipboardSync}
+                onChange={(e) => setForm({ ...form, clipboardSync: e.target.checked })}
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between gap-3">
+              <span>Launch Bridge automatically at OS login</span>
+              <input
+                type="checkbox"
+                checked={form.launchAtStartup}
+                onChange={(e) => setForm({ ...form, launchAtStartup: e.target.checked })}
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between gap-3">
+              <span>Quiet mode (suppress non-critical alerts)</span>
+              <input
+                type="checkbox"
+                checked={form.quietMode}
+                onChange={(e) => setForm({ ...form, quietMode: e.target.checked })}
+              />
+            </label>
+          </div>
+
+          <div>
+            <label htmlFor={excludedId} className="mb-1 block text-xs font-medium text-[var(--text-primary)]">
+              Excluded Sensitive Applications (Clipboard)
             </label>
             <input
-              id={aliasId}
+              id={excludedId}
               type="text"
-              required
-              value={form.deviceName}
-              onChange={(e) => setForm({ ...form, deviceName: e.target.value })}
+              value={excludedText}
+              onChange={(e) => setExcludedText(e.target.value)}
               className="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
             />
           </div>
-          <div>
-            <label htmlFor={portId} className="mb-1 block text-xs font-medium text-[var(--text-primary)]">
-              Listen Port
-            </label>
-            <input
-              id={portId}
-              type="number"
-              min={1024}
-              max={65535}
-              value={form.port}
-              onChange={(e) => setForm({ ...form, port: Number(e.target.value) || 53317 })}
-              className="mono tabular-nums w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
-            />
-          </div>
-        </div>
 
-        <div>
-          <label htmlFor={dirId} className="mb-1 block text-xs font-medium text-[var(--text-primary)]">
-            Download Directory
-          </label>
-          <div className="flex gap-2">
-            <input
-              id={dirId}
-              type="text"
-              required
-              value={form.downloadDir}
-              onChange={(e) => setForm({ ...form, downloadDir: e.target.value })}
-              className="mono flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
-            />
+          {identity && (
+            <div className="space-y-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-[11px] text-[var(--text-secondary)]">
+              <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+                <Shield className="h-3.5 w-3.5 text-[var(--accent-success)]" aria-hidden="true" />
+                <span>Local Cryptographic Identity (ECDSA P-256 + TLS 1.3)</span>
+              </div>
+              <p className="mono tabular-nums text-[var(--text-primary)]">Fingerprint: {identity.shortFingerprint}</p>
+              <p className="mono truncate">Cert Pin: {identity.certSha256}</p>
+            </div>
+          )}
+
+          {error && (
+            <p role="alert" className="text-xs text-[var(--accent-danger)]">
+              {error}
+            </p>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={handleBrowseDir}
-              className="flex items-center gap-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+              onClick={onClose}
+              className="rounded border border-[var(--border-subtle)] px-4 py-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
-              <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Browse</span>
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded bg-[var(--text-primary)] px-4 py-2 text-xs font-semibold text-[var(--bg-canvas)] disabled:opacity-40"
+            >
+              {saving ? 'Saving…' : 'Save Settings'}
             </button>
           </div>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label htmlFor={conflictId} className="mb-1 block text-xs font-medium text-[var(--text-primary)]">
-              Duplicate File Handling
-            </label>
-            <select
-              id={conflictId}
-              value={form.conflictPolicy}
-              onChange={(e) => setForm({ ...form, conflictPolicy: e.target.value as ConflictPolicy })}
-              className="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
-            >
-              <option value="rename">Rename (report (1).pdf)</option>
-              <option value="skip">Skip existing files</option>
-              <option value="keep_both">Keep both (dedup identical SHA-256)</option>
-              <option value="replace">Replace existing file</option>
-            </select>
-          </div>
-
-          <div>
-            <span className="mb-1 block text-xs font-medium text-[var(--text-primary)]">Appearance</span>
-            <div className="flex gap-2">
-              {(['dark', 'light'] as const).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => onThemeChange(mode)}
-                  className={`flex-1 rounded border px-3 py-2 text-xs font-medium capitalize ${
-                    theme === mode
-                      ? 'border-[var(--text-primary)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]'
-                  }`}
-                >
-                  {mode === 'dark' ? 'Black (Default)' : 'Light'}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <div className="space-y-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs">
-          <label className="flex cursor-pointer items-center justify-between gap-3">
-            <span>Auto-accept transfers from trusted devices</span>
-            <input
-              type="checkbox"
-              checked={form.autoAcceptTrusted}
-              onChange={(e) => setForm({ ...form, autoAcceptTrusted: e.target.checked })}
-            />
-          </label>
-          <label className="flex cursor-pointer items-center justify-between gap-3">
-            <span>Enable clipboard synchronization (opt-in)</span>
-            <input
-              type="checkbox"
-              checked={form.clipboardSync}
-              onChange={(e) => setForm({ ...form, clipboardSync: e.target.checked })}
-            />
-          </label>
-          <label className="flex cursor-pointer items-center justify-between gap-3">
-            <span>Quiet mode (suppress non-critical alerts)</span>
-            <input
-              type="checkbox"
-              checked={form.quietMode}
-              onChange={(e) => setForm({ ...form, quietMode: e.target.checked })}
-            />
-          </label>
-        </div>
-
-        <div>
-          <label htmlFor={excludedId} className="mb-1 block text-xs font-medium text-[var(--text-primary)]">
-            Excluded Sensitive Applications (Clipboard)
-          </label>
-          <input
-            id={excludedId}
-            type="text"
-            value={excludedText}
-            onChange={(e) => setExcludedText(e.target.value)}
-            className="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
-          />
-        </div>
-
-        {identity && (
-          <div className="space-y-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-[11px] text-[var(--text-secondary)]">
-            <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
-              <Shield className="h-3.5 w-3.5 text-[var(--accent-success)]" aria-hidden="true" />
-              <span>Local Cryptographic Identity (Ed25519 + TLS 1.3)</span>
-            </div>
-            <p className="mono tabular-nums text-[var(--text-primary)]">Fingerprint: {identity.shortFingerprint}</p>
-            <p className="mono truncate">Cert Pin: {identity.certSha256}</p>
-          </div>
-        )}
-
-        {error && (
-          <p role="alert" className="text-xs text-[var(--accent-danger)]">
-            {error}
-          </p>
-        )}
-
-        <div className="flex justify-end gap-2 pt-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded border border-[var(--border-subtle)] px-4 py-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={saving}
-            className="rounded bg-[var(--text-primary)] px-4 py-2 text-xs font-semibold text-[var(--bg-canvas)] disabled:opacity-40"
-          >
-            {saving ? 'Saving…' : 'Save Settings'}
-          </button>
-        </div>
-      </form>
+        </form>
+      )}
     </dialog>
   );
 }

@@ -21,6 +21,8 @@ export function GetSettings():Promise<storage.Settings>;
 
 export function IsClipboardPaused():Promise<boolean>;
 
+export function ListAuditLogs(arg1:number):Promise<Array<storage.AuditLogEntry>>;
+
 export function ListClipboardHistory(arg1:number):Promise<Array<storage.ClipboardEntry>>;
 
 export function ListDiscoveredPeers():Promise<Array<discovery.DiscoveredPeer>>;
@@ -42,6 +44,8 @@ export function PauseTransfer(arg1:string):Promise<void>;
 export function ProbeEndpoint(arg1:string):Promise<discovery.DiagnosticReport>;
 
 export function PushClipboard(arg1:string,arg2:string):Promise<storage.ClipboardEntry>;
+
+export function QuitApp():Promise<void>;
 
 export function RejectPendingPairing(arg1:string):Promise<void>;
 

@@ -1,4 +1,5 @@
 import type {
+  AuditLogEntry,
   ClipboardEntry,
   DiagnosticReport,
   DiscoveredPeer,
@@ -66,5 +67,6 @@ export const bridgeApi = {
   setClipboardPaused: (paused: boolean) => invoke<void>('SetClipboardPaused', paused),
   isClipboardPaused: () => invoke<boolean>('IsClipboardPaused'),
   listClipboardHistory: (limit = 50) => invoke<ClipboardEntry[]>('ListClipboardHistory', limit),
+  listAuditLogs: (limit = 50) => invoke<AuditLogEntry[]>('ListAuditLogs', limit),
   openTransferLocation: (targetPath: string) => invoke<void>('OpenTransferLocation', targetPath),
 };

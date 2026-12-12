@@ -14,8 +14,9 @@ import (
 
 // App exposes Bridge Core Engine capabilities to the Wails React frontend.
 type App struct {
-	ctx    context.Context
-	engine *bridge.Engine
+	ctx         context.Context
+	engine      *bridge.Engine
+	clipWatcher *ClipboardWatcher
 }
 
 // NewApp creates a new App instance.
@@ -40,9 +41,14 @@ func (a *App) startup(ctx context.Context) {
 	if err := a.engine.Start(ctx); err != nil {
 		runtime.LogErrorf(ctx, "bridge start error: %v", err)
 	}
+	a.clipWatcher = NewClipboardWatcher(a.engine)
+	a.clipWatcher.Start(ctx)
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	if a.clipWatcher != nil {
+		a.clipWatcher.Stop()
+	}
 	if a.engine != nil {
 		stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -65,7 +71,24 @@ func (a *App) GetSettings() (bridge.Settings, error) {
 }
 
 func (a *App) UpdateSettings(s bridge.Settings) error {
-	return a.engine.UpdateSettings(s)
+	if err := a.engine.UpdateSettings(s); err != nil {
+		return err
+	}
+	_ = configureLaunchAtStartup(s.LaunchAtStartup)
+	return nil
+}
+
+func (a *App) ListAuditLogs(limit int) ([]bridge.AuditLogEntry, error) {
+	if a.engine == nil {
+		return nil, fmt.Errorf("engine not initialized")
+	}
+	return a.engine.ListAuditLogs(limit)
+}
+
+func (a *App) QuitApp() {
+	if a.ctx != nil {
+		runtime.Quit(a.ctx)
+	}
 }
 
 func (a *App) ChooseDownloadDir() (string, error) {

@@ -5,11 +5,14 @@ import (
 	"log"
 
 	"github.com/wailsapp/wails/v2"
+	"github.com/wailsapp/wails/v2/pkg/menu"
+	"github.com/wailsapp/wails/v2/pkg/menu/keys"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/linux"
 	"github.com/wailsapp/wails/v2/pkg/options/mac"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 //go:embed all:frontend/dist
@@ -21,12 +24,27 @@ var icon []byte
 func main() {
 	app := NewApp()
 
+	appMenu := menu.NewMenu()
+	bridgeSub := appMenu.AddSubmenu("Bridge")
+	bridgeSub.AddText("Show Window", keys.CmdOrCtrl("0"), func(_ *menu.CallbackData) {
+		if app.ctx != nil {
+			runtime.WindowUnminimise(app.ctx)
+			runtime.Show(app.ctx)
+		}
+	})
+	bridgeSub.AddSeparator()
+	bridgeSub.AddText("Quit Bridge", keys.CmdOrCtrl("q"), func(_ *menu.CallbackData) {
+		app.QuitApp()
+	})
+	appMenu.Append(menu.EditMenu())
+
 	err := wails.Run(&options.App{
 		Title:     "Bridge",
 		Width:     1080,
 		Height:    720,
 		MinWidth:  860,
 		MinHeight: 580,
+		Menu:      appMenu,
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
@@ -36,8 +54,17 @@ func main() {
 			DisableWebViewDrop: false,
 		},
 		HideWindowOnClose: true,
-		OnStartup:         app.startup,
-		OnShutdown:        app.shutdown,
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId: "dev.bridge.app.singleinstance",
+			OnSecondInstanceLaunch: func(_ options.SecondInstanceData) {
+				if app.ctx != nil {
+					runtime.WindowUnminimise(app.ctx)
+					runtime.Show(app.ctx)
+				}
+			},
+		},
+		OnStartup:  app.startup,
+		OnShutdown: app.shutdown,
 		Bind: []interface{}{
 			app,
 		},
@@ -54,12 +81,12 @@ func main() {
 			WindowIsTranslucent:  false,
 			Theme:                windows.Dark,
 			CustomTheme: &windows.ThemeSettings{
-				DarkModeTitleBar:           windows.RGB(9, 9, 9),
-				DarkModeTitleBarInactive:   windows.RGB(9, 9, 9),
-				DarkModeTitleText:          windows.RGB(245, 245, 245),
-				DarkModeTitleTextInactive:  windows.RGB(153, 153, 153),
-				DarkModeBorder:             windows.RGB(41, 41, 41),
-				DarkModeBorderInactive:     windows.RGB(41, 41, 41),
+				DarkModeTitleBar:          windows.RGB(9, 9, 9),
+				DarkModeTitleBarInactive:  windows.RGB(9, 9, 9),
+				DarkModeTitleText:         windows.RGB(245, 245, 245),
+				DarkModeTitleTextInactive: windows.RGB(153, 153, 153),
+				DarkModeBorder:            windows.RGB(41, 41, 41),
+				DarkModeBorderInactive:    windows.RGB(41, 41, 41),
 			},
 		},
 		Linux: &linux.Options{

@@ -152,3 +152,12 @@ export interface DiagnosticReport {
   certSha256?: string;
   error?: string;
 }
+
+export interface AuditLogEntry {
+  id: number;
+  eventType: string;
+  actorDeviceId: string;
+  summary: string;
+  severity: 'info' | 'warning' | 'critical';
+  createdAt: number;
+}
