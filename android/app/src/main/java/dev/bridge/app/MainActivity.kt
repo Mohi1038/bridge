@@ -4,7 +4,9 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -55,9 +57,15 @@ import dev.bridge.app.ui.QrCameraScanner
 import dev.bridge.app.ui.generateQrBitmap
 import dev.bridge.app.ui.theme.BridgeColors
 import dev.bridge.app.ui.theme.BridgeTheme
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private lateinit var identity: BridgeIdentity
@@ -67,12 +75,18 @@ class MainActivity : ComponentActivity() {
     private lateinit var discovery: NsdDiscoveryManager
 
     private val incomingApprovalState = mutableStateOf<TransferRecord?>(null)
+    private val pendingSharedUrisState = mutableStateOf<List<Uri>>(emptyList())
+    private val pendingSharedTextState = mutableStateOf("")
+    private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var clipboardManager: ClipboardManager
+    private var clipListener: ClipboardManager.OnPrimaryClipChangedListener? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         identity = BridgeIdentity.loadOrCreate(this)
         repo = BridgeRepository(this)
         client = BridgeClient(identity, repo)
+        clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 
         server = BridgeHttpServer(
             context = this,
@@ -83,17 +97,34 @@ class MainActivity : ComponentActivity() {
             },
             onClipboardReceived = { entry ->
                 runOnUiThread {
-                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("Bridge", entry.content))
+                    repo.recordRemoteClipboardHash(entry.content)
+                    clipboardManager.setPrimaryClip(ClipData.newPlainText("Bridge", entry.content))
                 }
             },
         )
         server.start()
 
+        clipListener = ClipboardManager.OnPrimaryClipChangedListener {
+            val cfg = repo.getSettings()
+            if (!cfg.clipboardSync || repo.clipboardPaused.value) return@OnPrimaryClipChangedListener
+            val text = clipboardManager.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+            if (text.isBlank()) return@OnPrimaryClipChangedListener
+            if (repo.isRecentRemoteClipboard(text)) return@OnPrimaryClipChangedListener
+            if (repo.checkClipboardSensitivity(text) != null) return@OnPrimaryClipChangedListener
+            val peers = repo.trustedDevices.value.filter { !it.revoked && it.allowClipboard }
+            if (peers.isEmpty()) return@OnPrimaryClipChangedListener
+            activityScope.launch {
+                peers.forEach { peer ->
+                    runCatching { client.pushClipboard(text, peer) }
+                }
+            }
+        }.also { clipboardManager.addPrimaryClipChangedListener(it) }
+
         val cfg = repo.getSettings()
         discovery = NsdDiscoveryManager(this, identity.deviceId, cfg.deviceName, cfg.listenPort)
         BridgeTransferService.start(this)
         discovery.start()
+        handleShareIntent(intent)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -110,13 +141,61 @@ class MainActivity : ComponentActivity() {
                     server = server,
                     discovery = discovery,
                     incomingApproval = incomingApprovalState.value,
+                    pendingSharedUris = pendingSharedUrisState.value,
+                    pendingSharedText = pendingSharedTextState.value,
                     onClearIncomingApproval = { incomingApprovalState.value = null },
+                    onClearPendingShare = {
+                        pendingSharedUrisState.value = emptyList()
+                        pendingSharedTextState.value = ""
+                    },
                 )
             }
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    private fun handleShareIntent(intent: Intent?) {
+        if (intent == null) return
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+                if (uri != null) {
+                    pendingSharedUrisState.value = listOf(uri)
+                    pendingSharedTextState.value = ""
+                } else if (text.isNotBlank()) {
+                    pendingSharedUrisState.value = emptyList()
+                    pendingSharedTextState.value = text
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                }
+                if (!uris.isNullOrEmpty()) {
+                    pendingSharedUrisState.value = uris
+                    pendingSharedTextState.value = ""
+                }
+            }
+        }
+    }
+
     override fun onDestroy() {
+        clipListener?.let { clipboardManager.removePrimaryClipChangedListener(it) }
+        activityScope.cancel()
         discovery.stop()
         server.stop()
         super.onDestroy()
@@ -131,7 +210,10 @@ private fun BridgeAppScreen(
     server: BridgeHttpServer,
     discovery: NsdDiscoveryManager,
     incomingApproval: TransferRecord?,
+    pendingSharedUris: List<Uri>,
+    pendingSharedText: String,
     onClearIncomingApproval: () -> Unit,
+    onClearPendingShare: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -142,6 +224,7 @@ private fun BridgeAppScreen(
     val transfers by repo.transfers.collectAsState()
     val clipboardHistory by repo.clipboard.collectAsState()
     val pendingPairs by repo.pendingPairs.collectAsState()
+    val auditLogs by repo.auditLogs.collectAsState()
     val settings by repo.settings.collectAsState()
     val clipboardPaused by repo.clipboardPaused.collectAsState()
 
@@ -170,6 +253,22 @@ private fun BridgeAppScreen(
         scope.launch(Dispatchers.IO) {
             runCatching { client.sendFiles(context.contentResolver, uris, peer) }
                 .onFailure { err -> withContext(Dispatchers.Main) { statusBanner = err.message ?: "Send failed" } }
+        }
+    }
+
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
+        val peer = targetDevice
+        if (treeUri == null) return@rememberLauncherForActivityResult
+        if (peer == null) {
+            statusBanner = "Pair a device first before sending a folder."
+            showPairDialog = true
+            return@rememberLauncherForActivityResult
+        }
+        statusBanner = ""
+        activeTab = 1
+        scope.launch(Dispatchers.IO) {
+            runCatching { client.sendFolderTree(context.contentResolver, treeUri, peer) }
+                .onFailure { err -> withContext(Dispatchers.Main) { statusBanner = err.message ?: "Folder send failed" } }
         }
     }
 
@@ -288,15 +387,60 @@ private fun BridgeAppScreen(
                     trusted = activeTrusted,
                     discovered = discoveredPeers,
                     selectedId = targetDevice?.deviceId.orEmpty(),
+                    pendingSharedCount = pendingSharedUris.size,
+                    pendingSharedText = pendingSharedText,
                     onSelectDevice = { selectedDeviceId = it },
                     onPickFiles = { filePicker.launch(arrayOf("*/*")) },
+                    onPickFolder = { folderPicker.launch(null) },
                     onSendText = { showTextDialog = true },
+                    onSendShared = {
+                        val peer = targetDevice
+                        if (peer == null) {
+                            statusBanner = "Pair a target device before sending shared content."
+                            showPairDialog = true
+                        } else {
+                            val urisToSend = pendingSharedUris
+                            val textToSend = pendingSharedText
+                            onClearPendingShare()
+                            activeTab = 1
+                            scope.launch(Dispatchers.IO) {
+                                runCatching {
+                                    if (urisToSend.isNotEmpty()) {
+                                        client.sendFiles(context.contentResolver, urisToSend, peer)
+                                    } else if (textToSend.isNotBlank()) {
+                                        client.sendText(textToSend, peer)
+                                    }
+                                }.onFailure { err ->
+                                    withContext(Dispatchers.Main) { statusBanner = err.message ?: "Share send failed" }
+                                }
+                            }
+                        }
+                    },
+                    onDismissShared = onClearPendingShare,
                     onPairDiscovered = { peer ->
                         pairPrefillAddr = "${peer.host}:${peer.port}"
                         showPairDialog = true
                     },
                 )
-                1 -> TransfersSection(transfers = transfers)
+                1 -> TransfersSection(
+                    transfers = transfers,
+                    onPause = { id -> client.pauseTransfer(id) },
+                    onResume = { tr ->
+                        val peer = activeTrusted.firstOrNull { it.deviceId == tr.peerDeviceId } ?: targetDevice
+                        if (peer == null) {
+                            statusBanner = "Target device is not paired."
+                        } else {
+                            scope.launch(Dispatchers.IO) {
+                                runCatching { client.resumeTransfer(context.contentResolver, tr.id, peer) }
+                                    .onFailure { err -> withContext(Dispatchers.Main) { statusBanner = err.message ?: "Resume failed" } }
+                            }
+                        }
+                    },
+                    onCancel = { tr ->
+                        val peer = activeTrusted.firstOrNull { it.deviceId == tr.peerDeviceId }
+                        scope.launch(Dispatchers.IO) { client.cancelTransfer(tr.id, peer) }
+                    },
+                )
                 2 -> ClipboardSection(
                     clipboardEnabled = settings.clipboardSync,
                     paused = clipboardPaused,
@@ -366,6 +510,7 @@ private fun BridgeAppScreen(
         SettingsModal(
             settings = settings,
             identity = identity,
+            auditLogs = auditLogs,
             onDismiss = { showSettingsDialog = false },
             onSave = { repo.updateSettings(it) },
         )
@@ -374,24 +519,39 @@ private fun BridgeAppScreen(
     if (incomingApproval != null) {
         IncomingApprovalModal(
             transfer = incomingApproval,
-            onRespond = { accept ->
-                val updated = incomingApproval.copy(status = if (accept) "in_progress" else "rejected")
+            onRespond = { accept, chosenPolicy ->
+                val updated = incomingApproval.copy(
+                    status = if (accept) "in_progress" else "rejected",
+                    conflictPolicy = chosenPolicy,
+                )
                 repo.upsertTransfer(updated)
+                repo.recordAuditLog(
+                    eventType = if (accept) "transfer_accepted" else "transfer_rejected",
+                    actorDeviceId = incomingApproval.peerDeviceId,
+                    summary = "${if (accept) "Accepted" else "Rejected"} transfer ${incomingApproval.id} ($chosenPolicy)",
+                    severity = if (accept) "info" else "warning",
+                )
                 onClearIncomingApproval()
             },
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HomeSection(
     identity: BridgeIdentity,
     trusted: List<TrustedDevice>,
     discovered: List<DiscoveredDevice>,
     selectedId: String,
+    pendingSharedCount: Int,
+    pendingSharedText: String,
     onSelectDevice: (String) -> Unit,
     onPickFiles: () -> Unit,
+    onPickFolder: () -> Unit,
     onSendText: () -> Unit,
+    onSendShared: () -> Unit,
+    onDismissShared: () -> Unit,
     onPairDiscovered: (DiscoveredDevice) -> Unit,
 ) {
     val onlineMap = remember(discovered) { discovered.associateBy { it.deviceId } }
@@ -409,6 +569,48 @@ private fun HomeSection(
     ) {
         Text("Everything, connected.", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = BridgeColors.TextPrimary)
         Text("Send files. Share text. Connect your devices. Privately.", fontSize = 13.sp, color = BridgeColors.TextSecondary)
+
+        if (pendingSharedCount > 0 || pendingSharedText.isNotBlank()) {
+            Surface(
+                color = BridgeColors.Elevated,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, BridgeColors.Success.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (pendingSharedCount > 0) "Ready to share $pendingSharedCount item(s)" else "Ready to share text",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = BridgeColors.TextPrimary,
+                    )
+                    if (pendingSharedText.isNotBlank()) {
+                        Text(
+                            text = pendingSharedText.take(120),
+                            fontSize = 12.sp,
+                            color = BridgeColors.TextSecondary,
+                            maxLines = 2,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onSendShared,
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background),
+                        ) {
+                            Text("Send to Selected", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = onDismissShared,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, BridgeColors.Border),
+                        ) {
+                            Text("Dismiss", fontSize = 12.sp, color = BridgeColors.TextSecondary, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+        }
 
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(
@@ -501,7 +703,10 @@ private fun HomeSection(
             ) {
                 Text("Send to selected device", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = BridgeColors.TextPrimary)
                 Text("Files, photos, documents or text · SHA-256 verified", fontSize = 12.sp, color = BridgeColors.TextSecondary)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Button(
                         onClick = onPickFiles,
                         shape = RoundedCornerShape(8.dp),
@@ -510,6 +715,15 @@ private fun HomeSection(
                         Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Select Files", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = onPickFolder,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, BridgeColors.Border),
+                    ) {
+                        Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp), tint = BridgeColors.TextPrimary)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Select Folder", fontSize = 12.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
                         onClick = onSendText,
@@ -534,7 +748,12 @@ private fun HomeSection(
 }
 
 @Composable
-private fun TransfersSection(transfers: List<TransferRecord>) {
+private fun TransfersSection(
+    transfers: List<TransferRecord>,
+    onPause: (String) -> Unit,
+    onResume: (TransferRecord) -> Unit,
+    onCancel: (TransferRecord) -> Unit,
+) {
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Transfers", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = BridgeColors.TextPrimary)
         if (transfers.isEmpty()) {
@@ -545,14 +764,33 @@ private fun TransfersSection(transfers: List<TransferRecord>) {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(transfers, key = { it.id }) { tr ->
                     val pct = if (tr.totalBytes > 0) (tr.transferredBytes.toFloat() / tr.totalBytes).coerceIn(0f, 1f) else 1f
+                    val pctLabel = "${(pct * 100).toInt()}%"
+                    val speedLabel = if (tr.status == "in_progress" && tr.speedBytesPerSec > 0) {
+                        val remBytes = (tr.totalBytes - tr.transferredBytes).coerceAtLeast(0L)
+                        val etaSec = remBytes / tr.speedBytesPerSec
+                        " · ${formatBytes(tr.speedBytesPerSec)}/s · ETA ${etaSec}s"
+                    } else ""
                     Surface(color = BridgeColors.Surface, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, BridgeColors.Border), modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text("${if (tr.direction == "send") "To" else "From"} ${tr.peerName}", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = BridgeColors.TextPrimary)
-                                Text(tr.status.uppercase(), fontSize = 11.sp, color = if (tr.status == "completed") BridgeColors.Success else BridgeColors.TextSecondary)
+                                Text(
+                                    tr.status.uppercase(),
+                                    fontSize = 11.sp,
+                                    color = when (tr.status) {
+                                        "completed" -> BridgeColors.Success
+                                        "failed", "rejected", "cancelled" -> BridgeColors.Danger
+                                        "paused", "interrupted" -> BridgeColors.Warning
+                                        else -> BridgeColors.TextSecondary
+                                    },
+                                )
                             }
-                            Text("${tr.totalFiles} item(s) · ${formatBytes(tr.totalBytes)}", fontSize = 11.sp, color = BridgeColors.TextSecondary)
-                            if (tr.status != "completed") {
+                            Text(
+                                "${tr.totalFiles} item(s) · ${formatBytes(tr.transferredBytes)} / ${formatBytes(tr.totalBytes)} ($pctLabel)$speedLabel",
+                                fontSize = 11.sp,
+                                color = BridgeColors.TextSecondary,
+                            )
+                            if (tr.status != "completed" && tr.status != "cancelled" && tr.status != "rejected") {
                                 LinearProgressIndicator(
                                     progress = { pct },
                                     modifier = Modifier.fillMaxWidth().height(4.dp),
@@ -562,6 +800,38 @@ private fun TransfersSection(transfers: List<TransferRecord>) {
                             }
                             if (tr.errorMsg.isNotBlank()) {
                                 Text(tr.errorMsg, fontSize = 11.sp, color = BridgeColors.Danger)
+                            }
+                            if (tr.direction == "send" && tr.status in listOf("in_progress", "pending_approval", "paused", "failed", "interrupted")) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (tr.status == "in_progress" || tr.status == "pending_approval") {
+                                        OutlinedButton(
+                                            onClick = { onPause(tr.id) },
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(1.dp, BridgeColors.Border),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                        ) {
+                                            Text("Pause", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                    if (tr.status in listOf("paused", "failed", "interrupted")) {
+                                        Button(
+                                            onClick = { onResume(tr) },
+                                            shape = RoundedCornerShape(8.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                        ) {
+                                            Text("Resume", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onCancel(tr) },
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(1.dp, BridgeColors.Danger.copy(alpha = 0.5f)),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    ) {
+                                        Text("Cancel", fontSize = 11.sp, color = BridgeColors.Danger, maxLines = 1, softWrap = false)
+                                    }
+                                }
                             }
                         }
                     }
@@ -958,71 +1228,168 @@ private fun SendTextModal(target: TrustedDevice?, onDismiss: () -> Unit, onSend:
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsModal(
     settings: AppSettings,
     identity: BridgeIdentity,
+    auditLogs: List<AuditLogRecord>,
     onDismiss: () -> Unit,
     onSave: (AppSettings) -> Unit,
 ) {
     var name by remember { mutableStateOf(settings.deviceName) }
     var autoAccept by remember { mutableStateOf(settings.autoAcceptTrusted) }
     var clipSync by remember { mutableStateOf(settings.clipboardSync) }
+    var conflictPolicy by remember { mutableStateOf(settings.conflictPolicy) }
+    var tab by remember { mutableIntStateOf(0) }
+    val policies = listOf("rename", "skip", "replace", "keep_both")
+    val fmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.US) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = BridgeColors.Surface,
-        title = { Text("Settings", color = BridgeColors.TextPrimary, fontSize = 16.sp) },
+        title = {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Settings", color = BridgeColors.TextPrimary, fontSize = 16.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        onClick = { tab = 0 },
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, if (tab == 0) BridgeColors.TextPrimary else BridgeColors.Border),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) { Text("General", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
+                    OutlinedButton(
+                        onClick = { tab = 1 },
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, if (tab == 1) BridgeColors.TextPrimary else BridgeColors.Border),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) { Text("Audit Log", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
+                }
+            }
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Device Name") }, singleLine = true)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Auto-accept trusted transfers", fontSize = 12.sp, color = BridgeColors.TextPrimary)
-                    Switch(checked = autoAccept, onCheckedChange = { autoAccept = it })
+            if (tab == 0) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Device Name") }, singleLine = true)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Auto-accept trusted transfers", fontSize = 12.sp, color = BridgeColors.TextPrimary)
+                        Switch(checked = autoAccept, onCheckedChange = { autoAccept = it })
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Clipboard sync (opt-in)", fontSize = 12.sp, color = BridgeColors.TextPrimary)
+                        Switch(checked = clipSync, onCheckedChange = { clipSync = it })
+                    }
+                    Text("Duplicate File Policy", fontSize = 11.sp, color = BridgeColors.TextSecondary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        policies.forEach { policy ->
+                            val selected = conflictPolicy == policy
+                            Surface(
+                                onClick = { conflictPolicy = policy },
+                                color = if (selected) BridgeColors.Elevated else BridgeColors.Background,
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, if (selected) BridgeColors.TextPrimary else BridgeColors.Border),
+                            ) {
+                                Text(
+                                    text = policy.replace('_', ' '),
+                                    fontSize = 11.sp,
+                                    color = if (selected) BridgeColors.TextPrimary else BridgeColors.TextSecondary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                    Text("ECDSA P-256 Fingerprint:\n${identity.shortFingerprint()}", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = BridgeColors.TextSecondary)
                 }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Clipboard sync (opt-in)", fontSize = 12.sp, color = BridgeColors.TextPrimary)
-                    Switch(checked = clipSync, onCheckedChange = { clipSync = it })
+            } else {
+                Column(
+                    modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (auditLogs.isEmpty()) {
+                        Text("No security audit events recorded yet.", fontSize = 12.sp, color = BridgeColors.TextSecondary)
+                    } else {
+                        auditLogs.take(40).forEach { entry ->
+                            Surface(color = BridgeColors.Background, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, BridgeColors.Border), modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(entry.eventType, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = BridgeColors.TextPrimary)
+                                        Text(fmt.format(Date(entry.createdAt)), fontSize = 10.sp, color = BridgeColors.TextSecondary)
+                                    }
+                                    Text(entry.summary, fontSize = 11.sp, color = BridgeColors.TextSecondary)
+                                }
+                            }
+                        }
+                    }
                 }
-                Text("Ed25519 Fingerprint:\n${identity.shortFingerprint()}", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = BridgeColors.TextSecondary)
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    onSave(settings.copy(deviceName = name.trim().ifBlank { settings.deviceName }, autoAcceptTrusted = autoAccept, clipboardSync = clipSync))
+                    onSave(settings.copy(
+                        deviceName = name.trim().ifBlank { settings.deviceName },
+                        autoAcceptTrusted = autoAccept,
+                        clipboardSync = clipSync,
+                        conflictPolicy = conflictPolicy,
+                    ))
                     onDismiss()
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background),
             ) { Text("Save") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = BridgeColors.TextSecondary) }
+            TextButton(onClick = onDismiss) { Text("Close", color = BridgeColors.TextSecondary) }
         },
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun IncomingApprovalModal(transfer: TransferRecord, onRespond: (Boolean) -> Unit) {
+private fun IncomingApprovalModal(transfer: TransferRecord, onRespond: (Boolean, String) -> Unit) {
+    var chosenPolicy by remember(transfer.id) { mutableStateOf(transfer.conflictPolicy.ifBlank { "rename" }) }
+    val policies = listOf("rename", "skip", "replace", "keep_both")
     AlertDialog(
-        onDismissRequest = { onRespond(false) },
+        onDismissRequest = { onRespond(false, chosenPolicy) },
         containerColor = BridgeColors.Surface,
         title = { Text("Incoming from ${transfer.peerName}", color = BridgeColors.TextPrimary, fontSize = 16.sp) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("${transfer.totalFiles} item(s) · ${formatBytes(transfer.totalBytes)}", fontSize = 12.sp, color = BridgeColors.TextSecondary)
                 transfer.items.take(5).forEach {
                     Text("• ${it.relPath}", fontSize = 12.sp, color = BridgeColors.TextPrimary)
                 }
+                Text("Duplicate handling", fontSize = 11.sp, color = BridgeColors.TextSecondary)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    policies.forEach { policy ->
+                        val selected = chosenPolicy == policy
+                        Surface(
+                            onClick = { chosenPolicy = policy },
+                            color = if (selected) BridgeColors.Elevated else BridgeColors.Background,
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, if (selected) BridgeColors.TextPrimary else BridgeColors.Border),
+                        ) {
+                            Text(
+                                text = policy.replace('_', ' '),
+                                fontSize = 11.sp,
+                                color = if (selected) BridgeColors.TextPrimary else BridgeColors.TextSecondary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
-            Button(onClick = { onRespond(true) }, colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background)) {
+            Button(onClick = { onRespond(true, chosenPolicy) }, colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background)) {
                 Text("Accept")
             }
         },
         dismissButton = {
-            TextButton(onClick = { onRespond(false) }) { Text("Reject", color = BridgeColors.Danger) }
+            TextButton(onClick = { onRespond(false, chosenPolicy) }) { Text("Reject", color = BridgeColors.Danger) }
         },
     )
 }

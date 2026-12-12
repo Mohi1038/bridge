@@ -42,9 +42,22 @@ class BridgeHttpServer(
 ) {
     private val executor = Executors.newCachedThreadPool()
     private val activeTokens = ConcurrentHashMap<String, Long>()
+    private val pairRateBuckets = ConcurrentHashMap<String, MutableList<Long>>()
     private var serverSocket: SSLServerSocket? = null
     @Volatile
     private var running = false
+
+    private fun allowPairAttempt(remoteIp: String): Boolean {
+        val now = System.currentTimeMillis()
+        val cutoff = now - 60_000L
+        val bucket = pairRateBuckets.computeIfAbsent(remoteIp) { mutableListOf() }
+        synchronized(bucket) {
+            bucket.removeAll { it <= cutoff }
+            if (bucket.size >= 8) return false
+            bucket.add(now)
+            return true
+        }
+    }
 
     fun registerSingleUseQrToken(nonce: String, expiresAtSec: Long) {
         activeTokens[nonce] = expiresAtSec
@@ -234,6 +247,11 @@ class BridgeHttpServer(
     }
 
     private fun handlePairRequest(req: HttpRequest, remoteIp: String, peerCert: X509Certificate?, out: OutputStream) {
+        if (!allowPairAttempt(remoteIp)) {
+            repo.recordAuditLog("pair_rate_limited", remoteIp, "Rate-limited pairing attempts from $remoteIp", "warning")
+            writeJson(out, 429, JSONObject().put("error", "too many pairing attempts; try again later"))
+            return
+        }
         val body = runCatching { JSONObject(req.body.toString(Charsets.UTF_8)) }.getOrNull()
         if (body == null) {
             writeJson(out, 400, JSONObject().put("error", "invalid json"))
@@ -282,6 +300,7 @@ class BridgeHttpServer(
 
         if (autoApproved) {
             repo.upsertTrustedDevice(peer)
+            repo.recordAuditLog("pair_approved", peer.deviceId, "Paired via QR with ${peer.name}", "info")
         } else {
             repo.addPendingPair(
                 PendingPairSession(
@@ -421,6 +440,10 @@ class BridgeHttpServer(
             writeJson(out, 409, JSONObject().put("error", "transfer rejected or cancelled"))
             return
         }
+        if (tr.status == "pending_approval") {
+            writeJson(out, 202, JSONObject().put("error", "awaiting receiver approval"))
+            return
+        }
         val item = tr.items.getOrNull(itemIndex)
         if (item == null || chunkIndex < 0 || chunkIndex >= item.totalChunks) {
             writeJson(out, 400, JSONObject().put("error", "invalid item/chunk index"))
@@ -474,7 +497,11 @@ class BridgeHttpServer(
                 writeJson(out, 422, JSONObject().put("error", "SHA-256 mismatch"))
                 return
             }
-            val saved = saveToDownloads(stage, item.relPath)
+            val saved = saveToDownloads(stage, item.relPath, item.sha256Expected, tr.conflictPolicy)
+            if (saved == null) {
+                item.status = "skipped"
+                continue
+            }
             item.finalPath = saved
             item.status = "completed"
             savedPaths.put(saved)
@@ -521,21 +548,57 @@ class BridgeHttpServer(
             contentType = repo.classifyClipboardType(content),
             content = content,
         )
+        repo.recordRemoteClipboardHash(content)
         repo.addClipboardItem(entry)
         onClipboardReceived(entry)
         writeJson(out, 200, JSONObject().put("id", entry.id).put("received", true))
     }
 
-    private fun saveToDownloads(stagedFile: File, relPath: String): String {
+    private fun saveToDownloads(stagedFile: File, relPath: String, expectedSha: String, conflictPolicy: String): String? {
         val cleanName = File(relPath).name
         val subDir = File(relPath).parent?.replace("\\", "/")?.trim('/') ?: ""
         val relativeCollection = if (subDir.isNotBlank()) "${Environment.DIRECTORY_DOWNLOADS}/Bridge/$subDir" else "${Environment.DIRECTORY_DOWNLOADS}/Bridge"
+        val resolver = context.contentResolver
+
+        val existingUri = findMediaStoreDownload(relativeCollection, cleanName)
+        var targetDisplayName = cleanName
+
+        if (existingUri != null) {
+            when (conflictPolicy.lowercase()) {
+                "skip" -> {
+                    stagedFile.delete()
+                    return null
+                }
+                "keep_both" -> {
+                    val existingSha = runCatching {
+                        resolver.openInputStream(existingUri)?.use { streamSha256(it) }
+                    }.getOrNull()
+                    if (existingSha != null && existingSha.equals(expectedSha, ignoreCase = true)) {
+                        stagedFile.delete()
+                        return null
+                    }
+                    targetDisplayName = uniqueName(cleanName, "bridge-${System.currentTimeMillis() / 1000}")
+                }
+                "replace" -> {
+                    runCatching { resolver.delete(existingUri, null, null) }
+                }
+                else -> {
+                    var counter = 1
+                    var candidate = uniqueName(cleanName, counter.toString())
+                    while (findMediaStoreDownload(relativeCollection, candidate) != null && counter < 999) {
+                        counter++
+                        candidate = uniqueName(cleanName, counter.toString())
+                    }
+                    targetDisplayName = candidate
+                }
+            }
+        }
+
         val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, cleanName)
+            put(MediaStore.Downloads.DISPLAY_NAME, targetDisplayName)
             put(MediaStore.Downloads.RELATIVE_PATH, relativeCollection)
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
-        val resolver = context.contentResolver
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
         if (uri != null) {
             resolver.openOutputStream(uri)?.use { out ->
@@ -545,13 +608,44 @@ class BridgeHttpServer(
             values.put(MediaStore.Downloads.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
             stagedFile.delete()
-            return "$relativeCollection/$cleanName"
+            return "$relativeCollection/$targetDisplayName"
         }
         val fallbackDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Bridge/$subDir").apply { mkdirs() }
-        val dst = File(fallbackDir, cleanName)
+        val dst = File(fallbackDir, targetDisplayName)
         stagedFile.copyTo(dst, overwrite = true)
         stagedFile.delete()
         return dst.absolutePath
+    }
+
+    private fun findMediaStoreDownload(relativePath: String, displayName: String): android.net.Uri? {
+        val resolver = context.contentResolver
+        val normalizedRel = if (relativePath.endsWith("/")) relativePath else "$relativePath/"
+        val projection = arrayOf(MediaStore.Downloads._ID)
+        val selection = "${MediaStore.Downloads.DISPLAY_NAME} = ? AND (${MediaStore.Downloads.RELATIVE_PATH} = ? OR ${MediaStore.Downloads.RELATIVE_PATH} = ?)"
+        val args = arrayOf(displayName, relativePath, normalizedRel)
+        resolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, projection, selection, args, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val id = c.getLong(0)
+                return android.content.ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
+            }
+        }
+        return null
+    }
+
+    private fun uniqueName(name: String, tag: String): String {
+        val dot = name.lastIndexOf('.')
+        return if (dot > 0) "${name.substring(0, dot)} ($tag)${name.substring(dot)}" else "$name ($tag)"
+    }
+
+    private fun streamSha256(inp: InputStream): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(128 * 1024)
+        while (true) {
+            val n = inp.read(buf)
+            if (n <= 0) break
+            md.update(buf, 0, n)
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun buildInitResponse(tr: TransferRecord): JSONObject {
@@ -599,12 +693,14 @@ class BridgeHttpServer(
         val bytes = obj.toString().toByteArray(Charsets.UTF_8)
         val reason = when (status) {
             200 -> "OK"
+            202 -> "Accepted"
             400 -> "Bad Request"
             401 -> "Unauthorized"
             403 -> "Forbidden"
             404 -> "Not Found"
             409 -> "Conflict"
             422 -> "Unprocessable Entity"
+            429 -> "Too Many Requests"
             else -> "Error"
         }
         val header = "HTTP/1.1 $status $reason\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: keep-alive\r\n\r\n"

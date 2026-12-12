@@ -2,6 +2,7 @@ package dev.bridge.app.transfer
 
 import android.content.ContentResolver
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import dev.bridge.app.crypto.BridgeIdentity
 import dev.bridge.app.data.BridgeRepository
@@ -16,14 +17,16 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.InputStream
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
- * Outbound BRIDGE/1 client for QR pairing, manual IP pairing, chunked file transfers,
- * text/URL sharing, and clipboard pushes over pinned TLS 1.3.
+ * Outbound BRIDGE/1 client for QR/manual pairing, resumable chunked file & folder transfers,
+ * pause/resume/cancel lifecycle, exponential-backoff retries, text/URL sharing, and clipboard pushes.
  */
 class BridgeClient(
     private val identity: BridgeIdentity,
@@ -31,13 +34,16 @@ class BridgeClient(
 ) {
     companion object {
         const val CHUNK_SIZE = 4 * 1024 * 1024
+        private const val MAX_CHUNK_RETRIES = 4
     }
+
+    private val cancelReasons = ConcurrentHashMap<String, String>() // transferId -> "paused" | "cancelled"
 
     private fun tlsClient(expectedDeviceId: String?, expectedCertSha256: String?): OkHttpClient {
         val (sslCtx, tm) = identity.buildPinnedSSLContext(expectedDeviceId, expectedCertSha256)
         return OkHttpClient.Builder()
             .sslSocketFactory(sslCtx.socketFactory, tm)
-            .hostnameVerifier { _, _ -> true } // Verified strictly via bridge:// SAN & Cert SHA-256 pin
+            .hostnameVerifier { _, _ -> true }
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
@@ -89,7 +95,7 @@ class BridgeClient(
             if (res.isSuccess) return res.getOrThrow()
             lastErr = res.exceptionOrNull()
         }
-        throw IllegalStateException("Could not reach MacBook endpoints (${qr.endpoints.joinToString()}): ${lastErr?.message}")
+        throw IllegalStateException("Could not reach peer endpoints (${qr.endpoints.joinToString()}): ${lastErr?.message}")
     }
 
     fun pairManual(hostPort: String, pin: String = ""): Pair<TrustedDevice, String> =
@@ -142,38 +148,102 @@ class BridgeClient(
             lastSeenAt = System.currentTimeMillis(),
         )
         repo.upsertTrustedDevice(dev)
+        repo.recordAuditLog("pair_approved", dev.deviceId, "Paired with ${dev.name}", "info")
         return dev to sas
     }
 
+    fun pauseTransfer(transferId: String) {
+        cancelReasons[transferId] = "paused"
+        repo.getTransfer(transferId)?.let {
+            repo.upsertTransfer(it.copy(status = "paused", errorMsg = ""))
+        }
+    }
+
+    fun cancelTransfer(transferId: String, peer: TrustedDevice?) {
+        cancelReasons[transferId] = "cancelled"
+        val tr = repo.getTransfer(transferId) ?: return
+        if (peer != null && !peer.revoked) {
+            runCatching {
+                val client = tlsClient(peer.deviceId, peer.certSha256)
+                val req = Request.Builder()
+                    .url("https://${peer.lastIp}:${peer.port}/v1/transfers/$transferId/cancel")
+                    .post(ByteArray(0).toRequestBody(null))
+                    .build()
+                client.newCall(req).execute().close()
+            }
+        }
+        repo.upsertTransfer(tr.copy(status = "cancelled", errorMsg = "Cancelled"))
+    }
+
     fun sendFiles(resolver: ContentResolver, uris: List<Uri>, peer: TrustedDevice) {
+        val entries = uris.map { uri -> uri to resolveFileName(resolver, uri) }
+        executeTransferEntries(resolver, entries, kind = "file", peer = peer)
+    }
+
+    fun sendFolderTree(resolver: ContentResolver, treeUri: Uri, peer: TrustedDevice) {
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val rootName = resolveTreeDocName(resolver, treeUri, rootDocId).ifBlank { "SharedFolder" }
+        val entries = mutableListOf<Pair<Uri, String>>()
+        walkDocumentTree(resolver, treeUri, rootDocId, rootName, entries)
+        if (entries.isEmpty()) error("Selected folder has no files")
+        executeTransferEntries(resolver, entries, kind = "folder", peer = peer)
+    }
+
+    fun resumeTransfer(resolver: ContentResolver, transferId: String, peer: TrustedDevice) {
+        val existing = repo.getTransfer(transferId) ?: error("Transfer not found")
+        cancelReasons.remove(transferId)
+        val active = existing.copy(status = "in_progress", errorMsg = "")
+        repo.upsertTransfer(active)
+        streamTransfer(resolver, active, peer)
+    }
+
+    private fun executeTransferEntries(
+        resolver: ContentResolver,
+        entries: List<Pair<Uri, String>>,
+        kind: String,
+        peer: TrustedDevice,
+    ) {
         val transferId = UUID.randomUUID().toString()
-        val specs = uris.mapIndexed { idx, uri ->
-            val name = resolveFileName(resolver, uri)
+        cancelReasons.remove(transferId)
+        val items = entries.mapIndexed { idx, (uri, relPath) ->
             val (size, sha) = computeSizeAndSha256(resolver, uri)
             val totalChunks = if (size == 0L) 1 else ((size + CHUNK_SIZE - 1) / CHUNK_SIZE).toInt()
-            Triple(uri, TransferItemState(idx, name, size, sha, CHUNK_SIZE.toLong(), totalChunks), sha)
+            TransferItemState(
+                itemIndex = idx,
+                relPath = relPath,
+                sizeBytes = size,
+                sha256Expected = sha,
+                chunkSize = CHUNK_SIZE.toLong(),
+                totalChunks = totalChunks,
+                sourceUri = uri.toString(),
+            )
         }
-        val totalBytes = specs.sumOf { it.second.sizeBytes }
+        val totalBytes = items.sumOf { it.sizeBytes }
         val tr = TransferRecord(
             id = transferId,
             direction = "send",
-            kind = "file",
+            kind = kind,
             peerDeviceId = peer.deviceId,
             peerName = peer.name,
             peerAddr = "${peer.lastIp}:${peer.port}",
             status = "in_progress",
+            conflictPolicy = repo.getSettings().conflictPolicy,
             totalBytes = totalBytes,
-            totalFiles = specs.size,
-            items = specs.map { it.second },
+            totalFiles = items.size,
+            items = items,
         )
         repo.upsertTransfer(tr)
+        streamTransfer(resolver, tr, peer)
+    }
 
+    private fun streamTransfer(resolver: ContentResolver, trInitial: TransferRecord, peer: TrustedDevice) {
+        var tr = trInitial
         val client = tlsClient(peer.deviceId, peer.certSha256)
         val baseUrl = "https://${peer.lastIp}:${peer.port}"
 
         try {
             val itemsJson = JSONArray()
-            specs.forEach { (_, item, _) ->
+            tr.items.forEach { item ->
                 itemsJson.put(JSONObject().apply {
                     put("itemIndex", item.itemIndex)
                     put("relPath", item.relPath)
@@ -184,54 +254,88 @@ class BridgeClient(
                 })
             }
             val initBody = JSONObject().apply {
-                put("transferId", transferId)
+                put("transferId", tr.id)
                 put("senderDeviceId", identity.deviceId)
                 put("senderName", repo.getSettings().deviceName)
-                put("kind", "file")
+                put("kind", tr.kind)
+                put("conflictPolicy", tr.conflictPolicy)
                 put("items", itemsJson)
             }
             val initReq = Request.Builder()
                 .url("$baseUrl/v1/transfers/init")
                 .post(initBody.toString().toRequestBody("application/json".toMediaType()))
                 .build()
-            val initResp = client.newCall(initReq).execute().use { r ->
+            var initResp = client.newCall(initReq).execute().use { r ->
                 if (!r.isSuccessful) error("Init failed (${r.code}): ${r.body?.string()}")
                 JSONObject(r.body?.string().orEmpty())
             }
 
             if (initResp.optString("status") == "pending_approval") {
-                repo.upsertTransfer(tr.copy(status = "pending_approval"))
-                waitForApproval(client, baseUrl, transferId)
+                tr = tr.copy(status = "pending_approval")
+                repo.upsertTransfer(tr)
+                waitForApproval(client, baseUrl, tr.id)
+                val statusReq = Request.Builder().url("$baseUrl/v1/transfers/${tr.id}/status").get().build()
+                initResp = client.newCall(statusReq).execute().use { r ->
+                    if (!r.isSuccessful) error("Status failed (${r.code})")
+                    JSONObject(r.body?.string().orEmpty())
+                }
             }
 
-            var sentTotal = 0L
+            // Build missing chunk map per item so resume skips already committed chunks
+            val missingByItem = mutableMapOf<Int, Set<Int>>()
+            val respItems = initResp.optJSONArray("items")
+            if (respItems != null) {
+                for (i in 0 until respItems.length()) {
+                    val obj = respItems.getJSONObject(i)
+                    val itemIdx = obj.getInt("itemIndex")
+                    val arr = obj.getJSONArray("missingChunks")
+                    val set = (0 until arr.length()).map { arr.getInt(it) }.toSet()
+                    missingByItem[itemIdx] = set
+                }
+            }
+
+            var sentTotal = tr.items.sumOf { item ->
+                val missingCount = missingByItem[item.itemIndex]?.size ?: item.totalChunks
+                val doneChunks = (item.totalChunks - missingCount).coerceAtLeast(0)
+                (doneChunks.toLong() * item.chunkSize).coerceAtMost(item.sizeBytes)
+            }
+            tr = tr.copy(status = "in_progress", transferredBytes = sentTotal)
+            repo.upsertTransfer(tr)
+
             val started = System.currentTimeMillis()
-            for ((uri, item, _) in specs) {
+            var lastDbSaveMs = 0L
+
+            for (item in tr.items) {
+                val missing = missingByItem[item.itemIndex] ?: (0 until item.totalChunks).toSet()
+                if (missing.isEmpty()) continue
+                val uri = Uri.parse(item.sourceUri)
                 resolver.openInputStream(uri)?.use { inp ->
                     val buf = ByteArray(CHUNK_SIZE)
                     var chunkIdx = 0
                     while (true) {
+                        cancelReasons[tr.id]?.let { reason ->
+                            repo.upsertTransfer(tr.copy(status = reason))
+                            return
+                        }
                         val read = readFully(inp, buf)
                         if (read <= 0 && chunkIdx > 0) break
                         val slice = if (read <= 0) ByteArray(0) else buf.copyOf(read)
-                        val chunkHash = BridgeIdentity.sha256Hex(slice)
-                        val putReq = Request.Builder()
-                            .url("$baseUrl/v1/transfers/$transferId/chunks/${item.itemIndex}/$chunkIdx")
-                            .header("X-Chunk-SHA256", chunkHash)
-                            .put(slice.toRequestBody("application/octet-stream".toMediaType()))
-                            .build()
-                        client.newCall(putReq).execute().use { r ->
-                            if (!r.isSuccessful) error("Chunk $chunkIdx failed (${r.code})")
-                        }
-                        sentTotal += slice.size
-                        val elapsedSec = ((System.currentTimeMillis() - started).coerceAtLeast(100L)) / 1000.0
-                        repo.upsertTransfer(
-                            tr.copy(
+                        if (chunkIdx in missing) {
+                            val chunkHash = BridgeIdentity.sha256Hex(slice)
+                            putChunkWithRetry(client, baseUrl, tr.id, item.itemIndex, chunkIdx, slice, chunkHash)
+                            item.receivedChunks.add(chunkIdx)
+                            sentTotal += slice.size
+                            val elapsedSec = ((System.currentTimeMillis() - started).coerceAtLeast(100L)) / 1000.0
+                            val now = System.currentTimeMillis()
+                            val persist = (now - lastDbSaveMs) > 400L || chunkIdx == item.totalChunks - 1
+                            if (persist) lastDbSaveMs = now
+                            tr = tr.copy(
                                 status = "in_progress",
-                                transferredBytes = sentTotal.coerceAtMost(totalBytes),
+                                transferredBytes = sentTotal.coerceAtMost(tr.totalBytes),
                                 speedBytesPerSec = (sentTotal / elapsedSec).toLong(),
                             )
-                        )
+                            repo.upsertTransfer(tr, persistToDb = persist)
+                        }
                         chunkIdx++
                         if (read < CHUNK_SIZE) break
                     }
@@ -239,17 +343,61 @@ class BridgeClient(
             }
 
             val commitReq = Request.Builder()
-                .url("$baseUrl/v1/transfers/$transferId/commit")
+                .url("$baseUrl/v1/transfers/${tr.id}/commit")
                 .post(ByteArray(0).toRequestBody(null))
                 .build()
             client.newCall(commitReq).execute().use { r ->
                 if (!r.isSuccessful) error("Commit failed (${r.code}): ${r.body?.string()}")
             }
-            repo.upsertTransfer(tr.copy(status = "completed", transferredBytes = totalBytes))
+            repo.upsertTransfer(tr.copy(status = "completed", transferredBytes = tr.totalBytes))
         } catch (t: Throwable) {
-            repo.upsertTransfer(tr.copy(status = "failed", errorMsg = t.message ?: "Transfer failed"))
-            throw t
+            val reason = cancelReasons[tr.id]
+            if (reason != null) {
+                repo.upsertTransfer(tr.copy(status = reason))
+            } else {
+                repo.upsertTransfer(tr.copy(status = "failed", errorMsg = t.message ?: "Transfer failed"))
+                throw t
+            }
         }
+    }
+
+    private fun putChunkWithRetry(
+        client: OkHttpClient,
+        baseUrl: String,
+        transferId: String,
+        itemIdx: Int,
+        chunkIdx: Int,
+        slice: ByteArray,
+        chunkHash: String,
+    ) {
+        var backoff = 200L
+        var lastErr: Throwable? = null
+        for (attempt in 0 until MAX_CHUNK_RETRIES) {
+            if (cancelReasons.containsKey(transferId)) return
+            val req = Request.Builder()
+                .url("$baseUrl/v1/transfers/$transferId/chunks/$itemIdx/$chunkIdx")
+                .header("X-Chunk-SHA256", chunkHash)
+                .put(slice.toRequestBody("application/octet-stream".toMediaType()))
+                .build()
+            val res = runCatching {
+                client.newCall(req).execute().use { r ->
+                    if (!r.isSuccessful) {
+                        val msg = r.body?.string().orEmpty()
+                        if (r.code == 403 || r.code == 409) {
+                            throw IllegalStateException("Chunk $chunkIdx rejected (${r.code}): $msg")
+                        }
+                        error("Chunk $chunkIdx failed (${r.code}): $msg")
+                    }
+                }
+            }
+            if (res.isSuccess) return
+            val err = res.exceptionOrNull()
+            if (err is IllegalStateException && err.message?.contains("rejected") == true) throw err
+            lastErr = err
+            Thread.sleep(backoff)
+            backoff *= 2
+        }
+        throw lastErr ?: IllegalStateException("Chunk $chunkIdx failed after retries")
     }
 
     fun sendText(text: String, peer: TrustedDevice) {
@@ -308,7 +456,10 @@ class BridgeClient(
 
     fun pushClipboard(text: String, peer: TrustedDevice) {
         val blocked = repo.checkClipboardSensitivity(text)
-        if (blocked != null) error(blocked)
+        if (blocked != null) {
+            repo.recordAuditLog("clipboard_blocked", peer.deviceId, "Blocked sensitive clipboard push: $blocked", "warning")
+            error(blocked)
+        }
         val client = tlsClient(peer.deviceId, peer.certSha256)
         val payload = JSONObject().apply {
             put("senderDeviceId", identity.deviceId)
@@ -339,6 +490,7 @@ class BridgeClient(
     private fun waitForApproval(client: OkHttpClient, baseUrl: String, transferId: String) {
         val deadline = System.currentTimeMillis() + 300_000L
         while (System.currentTimeMillis() < deadline) {
+            if (cancelReasons.containsKey(transferId)) return
             Thread.sleep(650L)
             val req = Request.Builder().url("$baseUrl/v1/transfers/$transferId/status").get().build()
             val status = runCatching {
@@ -350,6 +502,43 @@ class BridgeClient(
             if (status == "rejected" || status == "cancelled") error("Transfer $status by receiver")
         }
         error("Receiver approval timed out")
+    }
+
+    private fun walkDocumentTree(
+        resolver: ContentResolver,
+        treeUri: Uri,
+        parentDocId: String,
+        prefix: String,
+        out: MutableList<Pair<Uri, String>>,
+    ) {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+        )
+        resolver.query(childrenUri, projection, null, null, null)?.use { c ->
+            while (c.moveToNext()) {
+                val docId = c.getString(0)
+                val name = c.getString(1) ?: "item"
+                val mime = c.getString(2) ?: ""
+                val rel = "$prefix/$name"
+                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    walkDocumentTree(resolver, treeUri, docId, rel, out)
+                } else {
+                    val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    out.add(fileUri to rel)
+                }
+            }
+        }
+    }
+
+    private fun resolveTreeDocName(resolver: ContentResolver, treeUri: Uri, docId: String): String {
+        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+        resolver.query(docUri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) return c.getString(0).orEmpty()
+        }
+        return ""
     }
 
     private fun resolveFileName(resolver: ContentResolver, uri: Uri): String {
@@ -374,7 +563,7 @@ class BridgeClient(
         return total to md.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun readFully(inp: java.io.InputStream, buf: ByteArray): Int {
+    private fun readFully(inp: InputStream, buf: ByteArray): Int {
         var off = 0
         while (off < buf.size) {
             val n = inp.read(buf, off, buf.size - off)

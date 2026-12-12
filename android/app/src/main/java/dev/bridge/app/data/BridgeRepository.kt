@@ -2,6 +2,7 @@ package dev.bridge.app.data
 
 import android.content.Context
 import android.os.Build
+import dev.bridge.app.crypto.BridgeIdentity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -10,14 +11,17 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * Thread-safe persistent repository for trusted devices, transfers, clipboard history,
- * and sensitive-content guards on Android.
+ * Thread-safe persistent repository for trusted devices, SQLite-backed transfers & chunk bitmaps,
+ * clipboard history, anti-loop hash ring buffer, and security audit logs on Android.
  */
 class BridgeRepository(private val context: Context) {
     private val lock = Any()
+    private val dbHelper = BridgeDbHelper(context)
     private val devicesFile = File(context.filesDir, "trusted_devices.json")
     private val settingsFile = File(context.filesDir, "settings.json")
     private val clipboardFile = File(context.filesDir, "clipboard.json")
+
+    private val recentRemoteClipHashes = ArrayDeque<String>(16)
 
     private val _trustedDevices = MutableStateFlow<List<TrustedDevice>>(emptyList())
     val trustedDevices: StateFlow<List<TrustedDevice>> = _trustedDevices.asStateFlow()
@@ -37,12 +41,18 @@ class BridgeRepository(private val context: Context) {
     private val _clipboardPaused = MutableStateFlow(false)
     val clipboardPaused: StateFlow<Boolean> = _clipboardPaused.asStateFlow()
 
+    private val _auditLogs = MutableStateFlow<List<AuditLogRecord>>(emptyList())
+    val auditLogs: StateFlow<List<AuditLogRecord>> = _auditLogs.asStateFlow()
+
     val stagingDir: File = File(context.filesDir, "bridge_staging").apply { mkdirs() }
 
     init {
         synchronized(lock) {
             _trustedDevices.value = loadDevices()
             _clipboard.value = loadClipboard()
+            dbHelper.recoverInterruptedTransfers()
+            _transfers.value = dbHelper.loadTransfers()
+            _auditLogs.value = dbHelper.loadAuditLogs()
         }
     }
 
@@ -84,6 +94,7 @@ class BridgeRepository(private val context: Context) {
             }
             _trustedDevices.value = next
             saveDevices(next)
+            recordAuditLog("device_revoked", deviceId, "Revoked trusted device ${deviceId.take(12)}", "critical")
         }
     }
 
@@ -98,6 +109,7 @@ class BridgeRepository(private val context: Context) {
     fun addPendingPair(session: PendingPairSession) {
         synchronized(lock) {
             _pendingPairs.value = _pendingPairs.value.filterNot { it.sessionId == session.sessionId } + session
+            recordAuditLog("pair_pending", session.peer.deviceId, "Pending SAS verification for ${session.peer.name}", "info")
         }
     }
 
@@ -106,17 +118,22 @@ class BridgeRepository(private val context: Context) {
             val sess = _pendingPairs.value.firstOrNull { it.sessionId == sessionId } ?: return null
             _pendingPairs.value = _pendingPairs.value.filterNot { it.sessionId == sessionId }
             upsertTrustedDevice(sess.peer)
+            recordAuditLog("pair_confirmed", sess.peer.deviceId, "Confirmed SAS pairing with ${sess.peer.name}", "info")
             return sess.peer
         }
     }
 
     fun rejectPendingPair(sessionId: String) {
         synchronized(lock) {
+            val sess = _pendingPairs.value.firstOrNull { it.sessionId == sessionId }
             _pendingPairs.value = _pendingPairs.value.filterNot { it.sessionId == sessionId }
+            if (sess != null) {
+                recordAuditLog("pair_rejected", sess.peer.deviceId, "Rejected pairing from ${sess.peer.name}", "warning")
+            }
         }
     }
 
-    fun upsertTransfer(tr: TransferRecord) {
+    fun upsertTransfer(tr: TransferRecord, persistToDb: Boolean = true) {
         synchronized(lock) {
             val existingIdx = _transfers.value.indexOfFirst { it.id == tr.id }
             _transfers.value = if (existingIdx >= 0) {
@@ -124,10 +141,28 @@ class BridgeRepository(private val context: Context) {
             } else {
                 listOf(tr) + _transfers.value
             }
+            if (persistToDb) {
+                dbHelper.upsertTransfer(tr)
+            }
         }
     }
 
     fun getTransfer(id: String): TransferRecord? = _transfers.value.firstOrNull { it.id == id }
+
+    fun recordRemoteClipboardHash(content: String) {
+        val hash = BridgeIdentity.sha256Hex(content.toByteArray(Charsets.UTF_8))
+        synchronized(lock) {
+            if (recentRemoteClipHashes.size >= 16) recentRemoteClipHashes.removeFirst()
+            recentRemoteClipHashes.addLast(hash)
+        }
+    }
+
+    fun isRecentRemoteClipboard(content: String): Boolean {
+        val hash = BridgeIdentity.sha256Hex(content.toByteArray(Charsets.UTF_8))
+        synchronized(lock) {
+            return hash in recentRemoteClipHashes
+        }
+    }
 
     fun addClipboardItem(item: ClipboardItem) {
         synchronized(lock) {
@@ -137,20 +172,48 @@ class BridgeRepository(private val context: Context) {
         }
     }
 
+    fun recordAuditLog(eventType: String, actorDeviceId: String, summary: String, severity: String = "info") {
+        synchronized(lock) {
+            dbHelper.recordAuditLog(eventType, actorDeviceId, summary, severity)
+            _auditLogs.value = dbHelper.loadAuditLogs()
+        }
+    }
+
     fun checkClipboardSensitivity(text: String): String? {
         if (Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----").containsMatchIn(text)) {
             return "Private key material blocked"
         }
-        if (Regex("(?i)\\b(sk-[a-zA-Z0-9_-]{16,}|ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})\\b").containsMatchIn(text)) {
+        if (Regex("(?i)\\b(sk-[a-zA-Z0-9_-]{16,}|ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[0-9a-zA-Z-]{10,})\\b").containsMatchIn(text)) {
             return "API token or secret key blocked"
         }
         if (Regex("\\beyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b").containsMatchIn(text)) {
             return "JWT bearer token blocked"
         }
-        if (Regex("(?i)(otp|verification code|one-time|2fa|passcode)[^\\n]{0,30}\\b\\d{4,8}\\b").containsMatchIn(text)) {
+        if (Regex("(?i)(otp|verification code|one-time|2fa|passcode)[^\\n]{0,30}\\b\\d{4,8}\\b|\\b\\d{4,8}\\b[^\\n]{0,30}(otp|verification code|one-time|2fa|passcode)").containsMatchIn(text)) {
             return "One-time verification code blocked"
         }
+        val cardMatch = Regex("\\b(?:\\d[ -]*?){13,19}\\b").find(text)?.value
+        if (cardMatch != null && passesLuhn(cardMatch)) {
+            return "Payment card number blocked"
+        }
         return null
+    }
+
+    private fun passesLuhn(raw: String): Boolean {
+        val digits = raw.filter { it in '0'..'9' }.map { it - '0' }
+        if (digits.size !in 13..19) return false
+        var sum = 0
+        var alt = false
+        for (i in digits.indices.reversed()) {
+            var d = digits[i]
+            if (alt) {
+                d *= 2
+                if (d > 9) d -= 9
+            }
+            sum += d
+            alt = !alt
+        }
+        return sum % 10 == 0
     }
 
     fun classifyClipboardType(text: String): String {

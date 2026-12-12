@@ -24,6 +24,7 @@ data class TransferItemState(
     val chunkSize: Long,
     val totalChunks: Int,
     val receivedChunks: MutableSet<Int> = mutableSetOf(),
+    val sourceUri: String = "",
     val stagingPath: String = "",
     var finalPath: String = "",
     var textContent: String = "",
@@ -54,7 +55,7 @@ data class ClipboardItem(
     val id: String,
     val peerDeviceId: String,
     val peerName: String,
-    val direction: String, // "sent" | "received"
+    val direction: String,   // "sent" | "received"
     val contentType: String, // "text" | "url" | "code"
     val content: String,
     val createdAt: Long = System.currentTimeMillis(),
@@ -84,4 +85,13 @@ data class QrPairingPayload(
     val endpoints: List<String>,
     val nonce: String,
     val expiresAt: Long,
+)
+
+data class AuditLogRecord(
+    val id: Long,
+    val eventType: String,
+    val actorDeviceId: String,
+    val summary: String,
+    val severity: String,
+    val createdAt: Long,
 )
