@@ -44,9 +44,11 @@ type Settings struct {
 	ConflictPolicy      ConflictPolicy `json:"conflictPolicy"`
 	AutoAcceptTrusted   bool           `json:"autoAcceptTrusted"`
 	ClipboardSync       bool           `json:"clipboardSync"`
-	QuietMode           bool           `json:"quietMode"`
-	LaunchAtStartup     bool           `json:"launchAtStartup"`
-	ExcludedClipboardApps []string     `json:"excludedClipboardApps"`
+	QuietMode             bool           `json:"quietMode"`
+	LaunchAtStartup       bool           `json:"launchAtStartup"`
+	ExcludedClipboardApps []string       `json:"excludedClipboardApps"`
+	RemoteRelayEnabled    bool           `json:"remoteRelayEnabled"`
+	RelayServerURL        string         `json:"relayServerUrl"`
 }
 
 // TrustedDevice represents a paired remote peer.

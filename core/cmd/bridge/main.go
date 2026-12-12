@@ -5,11 +5,13 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"github.com/bridge-connect/bridge/core/internal/relay"
 	"github.com/bridge-connect/bridge/core/pkg/bridge"
 )
 
@@ -19,7 +21,38 @@ func main() {
 	name := flag.String("name", "", "device display name")
 	listen := flag.String("listen", fmt.Sprintf(":%d", bridge.DefaultPort), "TLS 1.3 listen address")
 	autoAccept := flag.Bool("auto-accept", false, "auto-accept incoming transfers from trusted devices")
+	relayServerAddr := flag.String("relay-server", "", "run standalone zero-knowledge Relay Server on address (e.g. :8443)")
+	relayTLSCert := flag.String("relay-tls-cert", "", "optional TLS certificate PEM path for standalone relay server")
+	relayTLSKey := flag.String("relay-tls-key", "", "optional TLS private key PEM path for standalone relay server")
 	flag.Parse()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if *relayServerAddr != "" {
+		srv := &http.Server{
+			Addr:              *relayServerAddr,
+			Handler:           relay.NewServer().Handler(),
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+		go func() {
+			<-ctx.Done()
+			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(shutCtx)
+		}()
+		fmt.Printf("Bridge Zero-Knowledge Relay Server listening on %s\n", *relayServerAddr)
+		var err error
+		if *relayTLSCert != "" && *relayTLSKey != "" {
+			err = srv.ListenAndServeTLS(*relayTLSCert, *relayTLSKey)
+		} else {
+			err = srv.ListenAndServe()
+		}
+		if err != nil && err != http.ErrServerClosed {
+			log.Fatalf("relay server error: %v", err)
+		}
+		return
+	}
 
 	eng, err := bridge.NewEngine(bridge.Config{
 		DataDir:     *dataDir,
@@ -36,9 +69,6 @@ func main() {
 		cfg.AutoAcceptTrusted = true
 		_ = eng.UpdateSettings(cfg)
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	if err := eng.Start(ctx); err != nil {
 		log.Fatalf("bridge start failed: %v", err)

@@ -21,6 +21,7 @@ import (
 	"github.com/bridge-connect/bridge/core/internal/inbox"
 	"github.com/bridge-connect/bridge/core/internal/intel"
 	"github.com/bridge-connect/bridge/core/internal/pairing"
+	"github.com/bridge-connect/bridge/core/internal/relay"
 	"github.com/bridge-connect/bridge/core/internal/search"
 	"github.com/bridge-connect/bridge/core/internal/server"
 	"github.com/bridge-connect/bridge/core/internal/storage"
@@ -71,6 +72,7 @@ type Engine struct {
 	handoff   *handoff.Service
 	search    *search.Service
 	automate  *automate.Service
+	relay     *relay.Client
 	discovery *discovery.Service
 	node      *server.Node
 	listeners []func(server.Event)
@@ -148,6 +150,13 @@ func NewEngine(cfg Config) (*Engine, error) {
 
 	stagingDir := filepath.Join(cfg.DataDir, "staging")
 	e.node = server.NewNode(id, store, e.pairing, e.clipboard, e.inbox, e.handoff, stagingDir, cfg.OSName, e.GetSettings, e.broadcastEvent)
+	e.relay = relay.NewClient(id, func(peerID string) bool {
+		dev, err := store.GetTrustedDevice(peerID)
+		return err == nil && dev != nil && !dev.Revoked
+	}, func(rawConn net.Conn) {
+		e.node.AcceptRelayConn(rawConn)
+	})
+	e.node.SetRelayDialer(e.relay.DialPeer)
 	return e, nil
 }
 
@@ -183,6 +192,10 @@ func (e *Engine) Start(ctx context.Context) error {
 	if !e.cfg.DisableMDNS {
 		_ = e.discovery.Start(subCtx)
 	}
+	curCfg := e.GetSettings()
+	if curCfg.RemoteRelayEnabled && curCfg.RelayServerURL != "" {
+		e.relay.Configure(subCtx, true, curCfg.RelayServerURL)
+	}
 	return nil
 }
 
@@ -196,6 +209,9 @@ func (e *Engine) Stop(ctx context.Context) error {
 	}
 	if e.discovery != nil {
 		e.discovery.Stop()
+	}
+	if e.relay != nil {
+		e.relay.Stop()
 	}
 	if e.node != nil {
 		_ = e.node.Stop(ctx)
@@ -322,6 +338,22 @@ func (e *Engine) UpdateSettings(s storage.Settings) error {
 	if e.discovery != nil {
 		e.discovery.UpdateName(s.DeviceName)
 	}
+	if e.relay != nil {
+		e.mu.RLock()
+		parentCtx := e.ctx
+		e.mu.RUnlock()
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		e.relay.Configure(parentCtx, s.RemoteRelayEnabled, s.RelayServerURL)
+		if s.RemoteRelayEnabled != prev.RemoteRelayEnabled {
+			state := "disabled"
+			if s.RemoteRelayEnabled {
+				state = "enabled (" + s.RelayServerURL + ")"
+			}
+			_ = e.store.RecordAuditLog("relay_config_changed", "", "Remote encrypted relay "+state, "info")
+		}
+	}
 	return nil
 }
 
@@ -388,12 +420,68 @@ func (e *Engine) ProbeEndpoint(ctx context.Context, addr string) (discovery.Disc
 	return e.discovery.ProbeEndpoint(ctx, addr)
 }
 
-// ListDiscoveredPeers returns discovered LAN/manual peers merged with online status.
+// ListDiscoveredPeers returns discovered LAN/VPN peers merged with optional encrypted Relay presence.
 func (e *Engine) ListDiscoveredPeers() []discovery.DiscoveredPeer {
-	if e.discovery == nil {
-		return nil
+	var base []discovery.DiscoveredPeer
+	if e.discovery != nil {
+		base = e.discovery.ListPeers()
 	}
-	return e.discovery.ListPeers()
+	cfg := e.GetSettings()
+	if !cfg.RemoteRelayEnabled || cfg.RelayServerURL == "" || e.relay == nil {
+		return base
+	}
+
+	trusted, err := e.store.ListTrustedDevices(false)
+	if err != nil || len(trusted) == 0 {
+		return base
+	}
+	onlineLocal := make(map[string]bool, len(base))
+	for _, p := range base {
+		if p.Online {
+			onlineLocal[p.DeviceID] = true
+		}
+	}
+	var checkIDs []string
+	for _, d := range trusted {
+		if !onlineLocal[d.DeviceID] {
+			checkIDs = append(checkIDs, d.DeviceID)
+		}
+	}
+	if len(checkIDs) == 0 {
+		return base
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	onlineRelay, err := e.relay.CheckPresence(ctx, checkIDs)
+	if err != nil || len(onlineRelay) == 0 {
+		return base
+	}
+	now := time.Now().UnixMilli()
+	for _, d := range trusted {
+		if onlineRelay[d.DeviceID] && !onlineLocal[d.DeviceID] {
+			base = append(base, discovery.DiscoveredPeer{
+				DeviceID:   d.DeviceID,
+				ShortID:    crypto.ShortFingerprint(d.DeviceID),
+				Name:       d.Name,
+				OS:         d.OS,
+				Addresses:  []string{"relay.bridge.internal"},
+				Port:       443,
+				Source:     "relay",
+				Transport:  "relay",
+				Online:     true,
+				LastSeenAt: now,
+			})
+		}
+	}
+	return base
+}
+
+// GetRelayStatus returns live diagnostics for the optional Remote Encrypted Relay client.
+func (e *Engine) GetRelayStatus() relay.Status {
+	if e.relay == nil {
+		return relay.Status{}
+	}
+	return e.relay.GetStatus()
 }
 
 // ListTrustedDevices returns all paired devices.
@@ -741,6 +829,10 @@ func (e *Engine) bestAddrForDevice(d storage.TrustedDevice) string {
 	}
 	if d.LastIP != "" && d.Port > 0 {
 		return net.JoinHostPort(d.LastIP, strconv.Itoa(d.Port))
+	}
+	cfg := e.GetSettings()
+	if cfg.RemoteRelayEnabled && cfg.RelayServerURL != "" {
+		return "relay.bridge.internal:443"
 	}
 	return ""
 }

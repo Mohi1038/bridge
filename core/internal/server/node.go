@@ -70,6 +70,9 @@ type Node struct {
 	lastEmit     map[string]time.Time
 	peerClients  map[string]*http.Client
 	wsConns      map[string]*websocket.Conn
+	relayDial    func(ctx context.Context, deviceID string) (net.Conn, error)
+	relayConns   chan net.Conn
+	relayStop    chan struct{}
 }
 
 // NewNode constructs a Bridge protocol server/client node.
@@ -100,6 +103,33 @@ func NewNode(
 		lastEmit:     make(map[string]time.Time),
 		peerClients:  make(map[string]*http.Client),
 		wsConns:      make(map[string]*websocket.Conn),
+	}
+}
+
+// SetRelayDialer configures an optional zero-knowledge encrypted relay tunnel dialer.
+func (n *Node) SetRelayDialer(fn func(ctx context.Context, deviceID string) (net.Conn, error)) {
+	n.mu.Lock()
+	n.relayDial = fn
+	n.peerClients = make(map[string]*http.Client)
+	n.mu.Unlock()
+}
+
+// AcceptRelayConn hands an accepted raw relay byte stream to the node's TLS 1.3 mTLS listener.
+func (n *Node) AcceptRelayConn(rawConn net.Conn) {
+	n.mu.RLock()
+	ch := n.relayConns
+	stop := n.relayStop
+	n.mu.RUnlock()
+	if ch == nil {
+		_ = rawConn.Close()
+		return
+	}
+	select {
+	case ch <- rawConn:
+	case <-stop:
+		_ = rawConn.Close()
+	default:
+		_ = rawConn.Close()
 	}
 }
 
@@ -137,15 +167,24 @@ func (n *Node) Start(listenAddr string) error {
 	_, portStr, _ := net.SplitHostPort(addr)
 	portNum, _ := strconv.Atoi(portStr)
 
+	relayCh := make(chan net.Conn, 32)
+	relayStop := make(chan struct{})
+
 	n.mu.Lock()
 	n.listener = tlsLn
 	n.httpServer = srv
 	n.boundAddr = addr
 	n.boundPort = portNum
+	n.relayConns = relayCh
+	n.relayStop = relayStop
 	n.mu.Unlock()
 
 	go func() {
 		_ = srv.Serve(tlsLn)
+	}()
+	relayTLS := tls.NewListener(&chanListener{ch: relayCh, stop: relayStop, addr: rawLn.Addr()}, n.identity.ServerTLSConfig())
+	go func() {
+		_ = srv.Serve(relayTLS)
 	}()
 	return nil
 }
@@ -174,6 +213,13 @@ func (n *Node) Stop(ctx context.Context) error {
 	for id, ws := range n.wsConns {
 		_ = ws.Close(websocket.StatusGoingAway, "node shutting down")
 		delete(n.wsConns, id)
+	}
+	if n.relayStop != nil {
+		select {
+		case <-n.relayStop:
+		default:
+			close(n.relayStop)
+		}
 	}
 	srv := n.httpServer
 	n.mu.Unlock()
@@ -212,16 +258,69 @@ func (n *Node) clientForPeer(peer storage.TrustedDevice) *http.Client {
 	if c, ok := n.peerClients[peer.DeviceID]; ok {
 		return c
 	}
+	relayDial := n.relayDial
+	peerID := peer.DeviceID
 	c := &http.Client{
 		Timeout: 60 * time.Second,
 		Transport: &http.Transport{
-			TLSClientConfig:     n.identity.ClientTLSConfig(peer.DeviceID, peer.CertSHA256),
+			TLSClientConfig: n.identity.ClientTLSConfig(peer.DeviceID, peer.CertSHA256),
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if strings.HasPrefix(addr, "relay.bridge.internal") {
+					if relayDial == nil {
+						return nil, errors.New("remote relay is not enabled")
+					}
+					return relayDial(ctx, peerID)
+				}
+				directTimeout := 2200 * time.Millisecond
+				d := net.Dialer{Timeout: directTimeout}
+				conn, err := d.DialContext(ctx, network, addr)
+				if err == nil {
+					return conn, nil
+				}
+				if relayDial != nil && n.getSettings().RemoteRelayEnabled {
+					if rConn, rErr := relayDial(ctx, peerID); rErr == nil {
+						return rConn, nil
+					}
+				}
+				return nil, err
+			},
 			MaxIdleConnsPerHost: 4,
 			IdleConnTimeout:     90 * time.Second,
 		},
 	}
 	n.peerClients[peer.DeviceID] = c
 	return c
+}
+
+type chanListener struct {
+	ch   chan net.Conn
+	stop chan struct{}
+	addr net.Addr
+}
+
+func (l *chanListener) Accept() (net.Conn, error) {
+	select {
+	case c, ok := <-l.ch:
+		if !ok {
+			return nil, net.ErrClosed
+		}
+		return c, nil
+	case <-l.stop:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *chanListener) Close() error {
+	select {
+	case <-l.stop:
+	default:
+		close(l.stop)
+	}
+	return nil
+}
+
+func (l *chanListener) Addr() net.Addr {
+	return l.addr
 }
 
 func (n *Node) requireTrustedPeer(next func(http.ResponseWriter, *http.Request, storage.TrustedDevice)) http.HandlerFunc {

@@ -4,6 +4,7 @@ import (
 	"github.com/bridge-connect/bridge/core/internal/discovery"
 	"github.com/bridge-connect/bridge/core/internal/intel"
 	"github.com/bridge-connect/bridge/core/internal/pairing"
+	"github.com/bridge-connect/bridge/core/internal/relay"
 	"github.com/bridge-connect/bridge/core/internal/server"
 	"github.com/bridge-connect/bridge/core/internal/storage"
 )
@@ -32,4 +33,5 @@ type (
 	AnalysisResult   = intel.AnalysisResult
 	AutomationRule   = storage.AutomationRule
 	AutomationRun    = storage.AutomationRun
+	RelayStatus      = relay.Status
 )

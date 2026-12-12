@@ -29,7 +29,8 @@ type DiscoveredPeer struct {
 	CertSHA256   string   `json:"certSha256,omitempty"`
 	Addresses    []string `json:"addresses"`
 	Port         int      `json:"port"`
-	Source       string   `json:"source"` // "mdns" | "manual" | "trusted"
+	Source       string   `json:"source"`              // "mdns" | "manual" | "trusted" | "relay"
+	Transport    string   `json:"transport,omitempty"` // "lan" | "vpn" | "relay"
 	Online       bool     `json:"online"`
 	LastSeenAt   int64    `json:"lastSeenAt"`
 	LatencyMs    int64    `json:"latencyMs,omitempty"`
@@ -421,6 +422,15 @@ func (s *Service) hasOtherPeerAtAddr(host string, port int, skipID string) bool 
 }
 
 func (s *Service) upsertPeer(peer DiscoveredPeer) {
+	if peer.Transport == "" {
+		if peer.Source == "relay" {
+			peer.Transport = "relay"
+		} else if len(peer.Addresses) > 0 {
+			peer.Transport = ClassifyTransport(peer.Addresses[0])
+		} else {
+			peer.Transport = "lan"
+		}
+	}
 	s.mu.Lock()
 	s.peers[peer.DeviceID] = &peer
 	snapshot := make([]DiscoveredPeer, 0, len(s.peers))
@@ -452,4 +462,34 @@ func sanitizeTXT(v string) string {
 		return v[:64]
 	}
 	return v
+}
+
+// ClassifyTransport distinguishes Direct LAN, VPN/Tailnet (CGNAT 100.64/10 & Tailscale IPv6), and Relay paths.
+func ClassifyTransport(hostOrAddr string) string {
+	host := strings.TrimSpace(hostOrAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if strings.Contains(host, "relay.bridge.internal") || host == "relay" {
+		return "relay"
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return "lan"
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		// RFC 6598 100.64.0.0/10 CGNAT space used by Tailscale, Headscale, Netbird.
+		if ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+			return "vpn"
+		}
+		if ip4.IsPrivate() || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
+			return "lan"
+		}
+		return "wan"
+	}
+	// Tailscale ULA fd7a:115c:a1e0::/48.
+	if len(ip) == net.IPv6len && ip[0] == 0xfd && ip[1] == 0x7a && ip[2] == 0x11 && ip[3] == 0x5c {
+		return "vpn"
+	}
+	return "lan"
 }

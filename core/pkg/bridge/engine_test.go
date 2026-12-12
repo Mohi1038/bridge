@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/bridge-connect/bridge/core/internal/relay"
 	"github.com/bridge-connect/bridge/core/internal/storage"
 	"github.com/bridge-connect/bridge/core/internal/transfer"
 )
@@ -497,5 +499,147 @@ func TestEngineRestartRecoveryAndPortRebind(t *testing.T) {
 	rec, err := eng2.GetTransfer("restart-tr-1")
 	if err != nil || rec.Status != storage.StatusPaused {
 		t.Fatalf("expected restarted transfer to transition to paused, got %+v err=%v", rec, err)
+	}
+}
+
+func TestRemoteEncryptedRelayCrossNetworkFileAndHandoff(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	relaySrv := httptest.NewServer(relay.NewServer().Handler())
+	defer relaySrv.Close()
+
+	phoneDownloads := filepath.Join(t.TempDir(), "phone-dl")
+	homeMac, err := NewEngine(Config{
+		DataDir:     filepath.Join(t.TempDir(), "mac"),
+		DownloadDir: filepath.Join(t.TempDir(), "mac-dl"),
+		DeviceName:  "HomeMac",
+		OSName:      "darwin",
+		ListenAddr:  "127.0.0.1:0",
+		DisableMDNS: true,
+		ChunkSize:   128 * 1024,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer homeMac.Stop(ctx)
+
+	roamingPhone, err := NewEngine(Config{
+		DataDir:     filepath.Join(t.TempDir(), "phone"),
+		DownloadDir: phoneDownloads,
+		DeviceName:  "RoamingPhone",
+		OSName:      "android",
+		ListenAddr:  "127.0.0.1:0",
+		DisableMDNS: true,
+		ChunkSize:   128 * 1024,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer roamingPhone.Stop(ctx)
+
+	if err := homeMac.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := roamingPhone.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pair initially while on home LAN.
+	qr, err := roamingPhone.GenerateQR()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := homeMac.PairByQR(ctx, qr.URI); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate roaming off LAN (erase direct IP on both peers) and opt into Zero-Knowledge Relay.
+	macPeers, _ := homeMac.ListTrustedDevices(false)
+	macPeers[0].LastIP = ""
+	macPeers[0].Port = 0
+	if err := homeMac.UpdateTrustedDevice(macPeers[0]); err != nil {
+		t.Fatal(err)
+	}
+	phonePeers, _ := roamingPhone.ListTrustedDevices(false)
+	phonePeers[0].LastIP = ""
+	phonePeers[0].Port = 0
+	phonePeers[0].AutoAccept = true
+	if err := roamingPhone.UpdateTrustedDevice(phonePeers[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	macCfg := homeMac.GetSettings()
+	macCfg.RemoteRelayEnabled = true
+	macCfg.RelayServerURL = relaySrv.URL
+	if err := homeMac.UpdateSettings(macCfg); err != nil {
+		t.Fatal(err)
+	}
+	phoneCfg := roamingPhone.GetSettings()
+	phoneCfg.RemoteRelayEnabled = true
+	phoneCfg.RelayServerURL = relaySrv.URL
+	phoneCfg.AutoAcceptTrusted = true
+	if err := roamingPhone.UpdateSettings(phoneCfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wait until both peers register on the Relay Server and see each other via Relay presence.
+	waitDeadline := time.Now().Add(5 * time.Second)
+	var sawRelayPeer bool
+	for time.Now().Before(waitDeadline) {
+		if homeMac.GetRelayStatus().Connected && roamingPhone.GetRelayStatus().Connected {
+			peers := homeMac.ListDiscoveredPeers()
+			for _, p := range peers {
+				if p.DeviceID == roamingPhone.Identity().DeviceID && p.Transport == "relay" && p.Online {
+					sawRelayPeer = true
+					break
+				}
+			}
+		}
+		if sawRelayPeer {
+			break
+		}
+		time.Sleep(35 * time.Millisecond)
+	}
+	if !sawRelayPeer {
+		t.Fatalf("expected RoamingPhone discovered online via relay; macStatus=%+v phoneStatus=%+v", homeMac.GetRelayStatus(), roamingPhone.GetRelayStatus())
+	}
+
+	// Send a multi-chunk 400 KiB file purely over the zero-knowledge mTLS 1.3 Relay tunnel!
+	srcFile := filepath.Join(t.TempDir(), "remote-report.bin")
+	payload := make([]byte, 400*1024)
+	_, _ = rand.Read(payload)
+	if err := os.WriteFile(srcFile, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := homeMac.SendFiles(ctx, roamingPhone.Identity().DeviceID, []string{srcFile})
+	if err != nil {
+		t.Fatalf("SendFiles over relay: %v", err)
+	}
+
+	doneDeadline := time.Now().Add(10 * time.Second)
+	var finalTr *storage.TransferRecord
+	for time.Now().Before(doneDeadline) {
+		finalTr, _ = homeMac.GetTransfer(tr.ID)
+		if finalTr != nil && (finalTr.Status == storage.StatusCompleted || finalTr.Status == storage.StatusFailed) {
+			break
+		}
+		time.Sleep(35 * time.Millisecond)
+	}
+	if finalTr == nil || finalTr.Status != storage.StatusCompleted {
+		t.Fatalf("relay file transfer did not complete: %+v", finalTr)
+	}
+	gotBytes, err := os.ReadFile(filepath.Join(phoneDownloads, "remote-report.bin"))
+	if err != nil || !bytes.Equal(gotBytes, payload) {
+		t.Fatalf("relayed file verification failed: err=%v", err)
+	}
+
+	// Send Handoff back from RoamingPhone -> HomeMac over Relay!
+	if _, err := roamingPhone.SendHandoff(ctx, homeMac.Identity().DeviceID, "url", "Away Note", "https://bridge.local/remote", "", "Sent over zero-knowledge relay", "", nil); err != nil {
+		t.Fatalf("SendHandoff over relay failed: %v", err)
+	}
+	macHandoffs, _ := homeMac.ListHandoffs("active", 10)
+	if len(macHandoffs) != 1 || macHandoffs[0].Title != "Away Note" {
+		t.Fatalf("expected relayed handoff on HomeMac, got %+v", macHandoffs)
 	}
 }
