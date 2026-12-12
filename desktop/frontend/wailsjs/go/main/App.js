@@ -22,6 +22,10 @@ export function DeleteDevice(arg1) {
   return window['go']['main']['App']['DeleteDevice'](arg1);
 }
 
+export function DismissHandoff(arg1) {
+  return window['go']['main']['App']['DismissHandoff'](arg1);
+}
+
 export function EmptyInboxTrash() {
   return window['go']['main']['App']['EmptyInboxTrash']();
 }
@@ -54,6 +58,10 @@ export function ListDiscoveredPeers() {
   return window['go']['main']['App']['ListDiscoveredPeers']();
 }
 
+export function ListHandoffs(arg1, arg2) {
+  return window['go']['main']['App']['ListHandoffs'](arg1, arg2);
+}
+
 export function ListInboxItems(arg1) {
   return window['go']['main']['App']['ListInboxItems'](arg1);
 }
@@ -68,6 +76,14 @@ export function ListTransfers(arg1, arg2) {
 
 export function ListTrustedDevices(arg1) {
   return window['go']['main']['App']['ListTrustedDevices'](arg1);
+}
+
+export function OpenHandoff(arg1) {
+  return window['go']['main']['App']['OpenHandoff'](arg1);
+}
+
+export function OpenSafeURL(arg1) {
+  return window['go']['main']['App']['OpenSafeURL'](arg1);
 }
 
 export function OpenTransferLocation(arg1) {
@@ -98,6 +114,10 @@ export function QuitApp() {
   return window['go']['main']['App']['QuitApp']();
 }
 
+export function ReindexUniversalSearch() {
+  return window['go']['main']['App']['ReindexUniversalSearch']();
+}
+
 export function RejectPendingPairing(arg1) {
   return window['go']['main']['App']['RejectPendingPairing'](arg1);
 }
@@ -118,12 +138,24 @@ export function RevokeDevice(arg1) {
   return window['go']['main']['App']['RevokeDevice'](arg1);
 }
 
+export function SaveHandoffToInbox(arg1) {
+  return window['go']['main']['App']['SaveHandoffToInbox'](arg1);
+}
+
+export function SearchUniversal(arg1) {
+  return window['go']['main']['App']['SearchUniversal'](arg1);
+}
+
 export function SelectFilesAndSend(arg1) {
   return window['go']['main']['App']['SelectFilesAndSend'](arg1);
 }
 
 export function SelectFolderAndSend(arg1) {
   return window['go']['main']['App']['SelectFolderAndSend'](arg1);
+}
+
+export function SendHandoff(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8) {
+  return window['go']['main']['App']['SendHandoff'](arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8);
 }
 
 export function SendPaths(arg1, arg2) {

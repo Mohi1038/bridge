@@ -195,3 +195,44 @@ export interface InboxFilter {
   view?: InboxViewMode;
   limit?: number;
 }
+
+export interface HandoffPackage {
+  id: string;
+  direction: 'send' | 'receive';
+  contentType: 'url' | 'document' | 'context';
+  sourceDeviceId: string;
+  sourceDeviceName: string;
+  destinationDeviceId: string;
+  title: string;
+  url: string;
+  selectedText: string;
+  note: string;
+  fileRef: string;
+  tags: string[];
+  status: 'active' | 'opened' | 'dismissed';
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type SearchSourceType = 'all' | 'inbox' | 'handoff' | 'transfer' | 'clipboard' | 'device';
+
+export interface SearchQuery {
+  query: string;
+  sourceType?: SearchSourceType;
+  deviceId?: string;
+  limit?: number;
+}
+
+export interface SearchResult {
+  id: string;
+  sourceType: 'inbox' | 'handoff' | 'transfer' | 'clipboard' | 'device';
+  kind: string;
+  title: string;
+  snippet: string;
+  deviceId: string;
+  deviceName: string;
+  tags: string;
+  targetRef: string;
+  createdAt: number;
+  score: number;
+}

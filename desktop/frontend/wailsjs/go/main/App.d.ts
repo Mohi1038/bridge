@@ -15,6 +15,8 @@ export function CreateInboxNote(arg1:string,arg2:string,arg3:Array<string>):Prom
 
 export function DeleteDevice(arg1:string):Promise<void>;
 
+export function DismissHandoff(arg1:string):Promise<void>;
+
 export function EmptyInboxTrash():Promise<number>;
 
 export function GenerateQR():Promise<bridge.QRResult>;
@@ -31,6 +33,8 @@ export function ListClipboardHistory(arg1:number):Promise<Array<storage.Clipboar
 
 export function ListDiscoveredPeers():Promise<Array<discovery.DiscoveredPeer>>;
 
+export function ListHandoffs(arg1:string,arg2:number):Promise<Array<storage.HandoffPackage>>;
+
 export function ListInboxItems(arg1:storage.InboxFilter):Promise<Array<storage.InboxItem>>;
 
 export function ListPendingPairings():Promise<Array<pairing.PendingSession>>;
@@ -38,6 +42,10 @@ export function ListPendingPairings():Promise<Array<pairing.PendingSession>>;
 export function ListTransfers(arg1:string,arg2:number):Promise<Array<storage.TransferRecord>>;
 
 export function ListTrustedDevices(arg1:boolean):Promise<Array<storage.TrustedDevice>>;
+
+export function OpenHandoff(arg1:string):Promise<storage.HandoffPackage>;
+
+export function OpenSafeURL(arg1:string):Promise<void>;
 
 export function OpenTransferLocation(arg1:string):Promise<void>;
 
@@ -53,6 +61,8 @@ export function PushClipboard(arg1:string,arg2:string):Promise<storage.Clipboard
 
 export function QuitApp():Promise<void>;
 
+export function ReindexUniversalSearch():Promise<void>;
+
 export function RejectPendingPairing(arg1:string):Promise<void>;
 
 export function RespondIncomingTransfer(arg1:string,arg2:boolean,arg3:string):Promise<storage.TransferRecord>;
@@ -63,9 +73,15 @@ export function ResumeTransfer(arg1:string):Promise<void>;
 
 export function RevokeDevice(arg1:string):Promise<void>;
 
+export function SaveHandoffToInbox(arg1:string):Promise<storage.InboxItem>;
+
+export function SearchUniversal(arg1:storage.SearchQuery):Promise<Array<storage.SearchResult>>;
+
 export function SelectFilesAndSend(arg1:string):Promise<storage.TransferRecord>;
 
 export function SelectFolderAndSend(arg1:string):Promise<storage.TransferRecord>;
+
+export function SendHandoff(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string,arg6:string,arg7:string,arg8:Array<string>):Promise<storage.HandoffPackage>;
 
 export function SendPaths(arg1:string,arg2:Array<string>):Promise<storage.TransferRecord>;
 

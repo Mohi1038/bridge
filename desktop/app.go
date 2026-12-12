@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
+	"strings"
 	"time"
 
 	"github.com/bridge-connect/bridge/core/pkg/bridge"
@@ -121,6 +123,61 @@ func (a *App) RestoreInboxItem(id string) error {
 
 func (a *App) EmptyInboxTrash() (int64, error) {
 	return a.engine.EmptyInboxTrash()
+}
+
+func (a *App) SendHandoff(deviceID, contentType, title, rawURL, selectedText, note, fileRef string, tags []string) (bridge.HandoffPackage, error) {
+	return a.engine.SendHandoff(a.ctx, deviceID, contentType, title, rawURL, selectedText, note, fileRef, tags)
+}
+
+func (a *App) ListHandoffs(status string, limit int) ([]bridge.HandoffPackage, error) {
+	return a.engine.ListHandoffs(status, limit)
+}
+
+func (a *App) OpenHandoff(id string) (*bridge.HandoffPackage, error) {
+	h, err := a.engine.OpenHandoff(id)
+	if err != nil || h == nil {
+		return h, err
+	}
+	if h.URL != "" {
+		_ = a.OpenSafeURL(h.URL)
+	} else if h.FileRef != "" {
+		_ = a.OpenTransferLocation(h.FileRef)
+	}
+	return h, nil
+}
+
+func (a *App) DismissHandoff(id string) error {
+	return a.engine.DismissHandoff(id)
+}
+
+func (a *App) SaveHandoffToInbox(id string) (bridge.InboxItem, error) {
+	return a.engine.SaveHandoffToInbox(id)
+}
+
+func (a *App) SearchUniversal(q bridge.SearchQuery) ([]bridge.SearchResult, error) {
+	if a.engine == nil {
+		return nil, fmt.Errorf("engine not initialized")
+	}
+	return a.engine.SearchUniversal(q)
+}
+
+func (a *App) ReindexUniversalSearch() error {
+	return a.engine.ReindexUniversalSearch()
+}
+
+func (a *App) OpenSafeURL(rawURL string) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return err
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.Host == "" {
+		return fmt.Errorf("unsafe URL scheme: %s", u.Scheme)
+	}
+	if a.ctx != nil {
+		runtime.BrowserOpenURL(a.ctx, u.String())
+	}
+	return nil
 }
 
 func (a *App) QuitApp() {

@@ -18,6 +18,7 @@ import {
   Search,
   Send,
   Settings as SettingsIcon,
+  Share2,
   ShieldCheck,
   Smartphone,
   Star,
@@ -25,6 +26,8 @@ import {
   X,
 } from 'lucide-react';
 import { BridgeLogo } from './components/BridgeLogo';
+import { CommandSearchDialog } from './components/CommandSearchDialog';
+import { HandoffView } from './components/HandoffView';
 import { InboxView } from './components/InboxView';
 import { IncomingTransferDialog } from './components/IncomingTransferDialog';
 import { PairingDialog } from './components/PairingDialog';
@@ -36,16 +39,18 @@ import type {
   ClipboardEntry,
   ConflictPolicy,
   DiscoveredPeer,
+  HandoffPackage,
   InboxItem,
   InboxViewMode,
   LocalIdentityInfo,
   PendingSession,
+  SearchResult,
   Settings,
   TransferRecord,
   TrustedDevice,
 } from './types';
 
-type NavSection = 'home' | 'inbox' | 'transfers' | 'clipboard' | 'devices';
+type NavSection = 'home' | 'inbox' | 'handoff' | 'transfers' | 'clipboard' | 'devices';
 
 const DEFAULT_SETTINGS: Settings = {
   deviceName: 'MacBook',
@@ -85,6 +90,8 @@ export function App() {
   const [inboxKind, setInboxKind] = useState('all');
   const [inboxDevice, setInboxDevice] = useState('');
   const [inboxQuery, setInboxQuery] = useState('');
+  const [handoffs, setHandoffs] = useState<HandoffPackage[]>([]);
+  const [searchOpen, setSearchOpen] = useState(false);
 
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
   const [transferQuery, setTransferQuery] = useState('');
@@ -130,10 +137,20 @@ export function App() {
     }
   }, [inboxDevice, inboxKind, inboxQuery, inboxView]);
 
+  const refreshHandoffs = useCallback(async () => {
+    if (!isWailsRuntime()) return;
+    try {
+      const list = await bridgeApi.listHandoffs('all', 100);
+      setHandoffs(list ?? []);
+    } catch {
+      // Ignore transient errors.
+    }
+  }, []);
+
   const refreshAll = useCallback(async () => {
     if (!isWailsRuntime()) return;
     try {
-      const [id, cfg, trusted, peers, pending, trs, clipHist, paused, filteredInbox, homeInbox] = await Promise.all([
+      const [id, cfg, trusted, peers, pending, trs, clipHist, paused, filteredInbox, homeInbox, hList] = await Promise.all([
         bridgeApi.getIdentity(),
         bridgeApi.getSettings(),
         bridgeApi.listTrustedDevices(false),
@@ -150,6 +167,7 @@ export function App() {
           limit: 200,
         }),
         bridgeApi.listInboxItems({ view: 'all', limit: 3 }),
+        bridgeApi.listHandoffs('all', 100),
       ]);
       setIdentity(id);
       setSettings(cfg);
@@ -161,6 +179,7 @@ export function App() {
       setClipboardPaused(paused);
       setInboxItems(filteredInbox ?? []);
       setRecentInbox(homeInbox ?? []);
+      setHandoffs(hList ?? []);
 
       if (!selectedDeviceId && trusted && trusted.length > 0) {
         setSelectedDeviceId(trusted[0].deviceId);
@@ -230,6 +249,16 @@ export function App() {
       rt.EventsOn('inbox:updated', () => {
         void refreshInbox();
       }),
+      rt.EventsOn('handoff:received', (data) => {
+        const pkg = data as HandoffPackage;
+        void refreshHandoffs();
+        if (pkg?.title) {
+          setAnnouncement(`Handoff received: ${pkg.title}`);
+        }
+      }),
+      rt.EventsOn('handoff:updated', () => {
+        void refreshHandoffs();
+      }),
     ];
 
     if (rt.OnFileDrop) {
@@ -253,7 +282,7 @@ export function App() {
     return () => {
       for (const off of unsubs) off?.();
     };
-  }, [refreshAll, refreshInbox, selectedDeviceId, trustedDevices]);
+  }, [refreshAll, refreshHandoffs, refreshInbox, selectedDeviceId, trustedDevices]);
 
   // Global keyboard shortcuts.
   useEffect(() => {
@@ -261,11 +290,12 @@ export function App() {
       if (!(e.metaKey || e.ctrlKey)) return;
       if (e.key === '1') { e.preventDefault(); setSection('home'); }
       else if (e.key === '2') { e.preventDefault(); setSection('inbox'); }
-      else if (e.key === '3') { e.preventDefault(); setSection('transfers'); }
-      else if (e.key === '4') { e.preventDefault(); setSection('clipboard'); }
-      else if (e.key === '5') { e.preventDefault(); setSection('devices'); }
+      else if (e.key === '3') { e.preventDefault(); setSection('handoff'); }
+      else if (e.key === '4') { e.preventDefault(); setSection('transfers'); }
+      else if (e.key === '5') { e.preventDefault(); setSection('clipboard'); }
+      else if (e.key === '6') { e.preventDefault(); setSection('devices'); }
       else if (e.key === ',') { e.preventDefault(); setSettingsOpen(true); }
-      else if (e.key.toLowerCase() === 'k') { e.preventDefault(); setSendTextOpen(true); }
+      else if (e.key.toLowerCase() === 'k') { e.preventDefault(); setSearchOpen((prev) => !prev); }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -400,13 +430,35 @@ export function App() {
     void refreshAll();
   };
 
+  const activeHandoffsCount = useMemo(
+    () => handoffs.filter((h) => h.status === 'active').length,
+    [handoffs],
+  );
+
   const navItems: { id: NavSection; label: string; icon: typeof Home; badge?: number }[] = [
     { id: 'home', label: 'Home', icon: Home },
     { id: 'inbox', label: 'Inbox', icon: Inbox, badge: recentInbox.length },
+    { id: 'handoff', label: 'Handoff', icon: Share2, badge: activeHandoffsCount },
     { id: 'transfers', label: 'Transfers', icon: FileUp, badge: activeTransfers.length },
     { id: 'clipboard', label: 'Clipboard', icon: ClipboardIcon },
     { id: 'devices', label: 'Devices', icon: Laptop, badge: pendingPairings.length },
   ];
+
+  const handleSelectSearchHit = (hit: SearchResult) => {
+    if (hit.sourceType === 'inbox') {
+      setInboxQuery(hit.title);
+      setSection('inbox');
+    } else if (hit.sourceType === 'handoff') {
+      setSection('handoff');
+    } else if (hit.sourceType === 'transfer') {
+      setTransferQuery(hit.title);
+      setSection('transfers');
+    } else if (hit.sourceType === 'clipboard') {
+      setSection('clipboard');
+    } else if (hit.sourceType === 'device') {
+      setSection('devices');
+    }
+  };
 
   const isMac = (identity?.os ?? '').toLowerCase() === 'darwin' || navigator.platform.toLowerCase().includes('mac');
 
@@ -493,6 +545,17 @@ export function App() {
             )}
           </div>
           <div className="wails-nodrag flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              className="flex items-center gap-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            >
+              <Search className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Search…</span>
+              <kbd className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 text-[10px]">
+                {isMac ? '⌘K' : 'Ctrl+K'}
+              </kbd>
+            </button>
             <button
               type="button"
               onClick={() => setSendTextOpen(true)}
@@ -817,6 +880,31 @@ export function App() {
               }}
               onRevealFile={async (path) => {
                 await bridgeApi.openTransferLocation(path);
+              }}
+            />
+          )}
+
+          {/* HANDOFF VIEW */}
+          {section === 'handoff' && (
+            <HandoffView
+              handoffs={handoffs}
+              devices={trustedDevices}
+              defaultDeviceId={activeTargetId}
+              onSend={async (deviceId, contentType, title, url, selectedText, note, fileRef, tags) => {
+                await bridgeApi.sendHandoff(deviceId, contentType, title, url, selectedText, note, fileRef, tags);
+                await refreshHandoffs();
+              }}
+              onOpen={async (id) => {
+                await bridgeApi.openHandoff(id);
+                await refreshHandoffs();
+              }}
+              onSaveToInbox={async (id) => {
+                await bridgeApi.saveHandoffToInbox(id);
+                await refreshInbox();
+              }}
+              onDismiss={async (id) => {
+                await bridgeApi.dismissHandoff(id);
+                await refreshHandoffs();
               }}
             />
           )}
@@ -1293,6 +1381,16 @@ export function App() {
         selectedDeviceId={activeTargetId}
         onSend={handleSendText}
         onClose={() => setSendTextOpen(false)}
+      />
+
+      <CommandSearchDialog
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onQuery={async (q, sourceType) => {
+          if (!isWailsRuntime()) return [];
+          return await bridgeApi.searchUniversal({ query: q, sourceType, limit: 35 });
+        }}
+        onSelectResult={handleSelectSearchHit}
       />
     </div>
   );

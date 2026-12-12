@@ -281,6 +281,46 @@ export namespace storage {
 	        this.createdAt = source["createdAt"];
 	    }
 	}
+	export class HandoffPackage {
+	    id: string;
+	    direction: string;
+	    contentType: string;
+	    sourceDeviceId: string;
+	    sourceDeviceName: string;
+	    destinationDeviceId: string;
+	    title: string;
+	    url: string;
+	    selectedText: string;
+	    note: string;
+	    fileRef: string;
+	    tags: string[];
+	    status: string;
+	    createdAt: number;
+	    updatedAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new HandoffPackage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.direction = source["direction"];
+	        this.contentType = source["contentType"];
+	        this.sourceDeviceId = source["sourceDeviceId"];
+	        this.sourceDeviceName = source["sourceDeviceName"];
+	        this.destinationDeviceId = source["destinationDeviceId"];
+	        this.title = source["title"];
+	        this.url = source["url"];
+	        this.selectedText = source["selectedText"];
+	        this.note = source["note"];
+	        this.fileRef = source["fileRef"];
+	        this.tags = source["tags"];
+	        this.status = source["status"];
+	        this.createdAt = source["createdAt"];
+	        this.updatedAt = source["updatedAt"];
+	    }
+	}
 	export class InboxFilter {
 	    query: string;
 	    kind: string;
@@ -349,6 +389,56 @@ export namespace storage {
 	        this.deletedAt = source["deletedAt"];
 	        this.createdAt = source["createdAt"];
 	        this.updatedAt = source["updatedAt"];
+	    }
+	}
+	export class SearchQuery {
+	    query: string;
+	    sourceType: string;
+	    deviceId: string;
+	    limit: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SearchQuery(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.query = source["query"];
+	        this.sourceType = source["sourceType"];
+	        this.deviceId = source["deviceId"];
+	        this.limit = source["limit"];
+	    }
+	}
+	export class SearchResult {
+	    id: string;
+	    sourceType: string;
+	    kind: string;
+	    title: string;
+	    snippet: string;
+	    deviceId: string;
+	    deviceName: string;
+	    tags: string;
+	    targetRef: string;
+	    createdAt: number;
+	    score: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SearchResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.sourceType = source["sourceType"];
+	        this.kind = source["kind"];
+	        this.title = source["title"];
+	        this.snippet = source["snippet"];
+	        this.deviceId = source["deviceId"];
+	        this.deviceName = source["deviceName"];
+	        this.tags = source["tags"];
+	        this.targetRef = source["targetRef"];
+	        this.createdAt = source["createdAt"];
+	        this.score = source["score"];
 	    }
 	}
 	export class Settings {
