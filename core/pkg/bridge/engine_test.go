@@ -386,6 +386,15 @@ func TestEngineBroadcastClipboardAuditAndPendingApproval(t *testing.T) {
 	if err != nil || len(ftsHits) == 0 {
 		t.Fatalf("expected Universal Search FTS5 hit, got len=%d err=%v", len(ftsHits), err)
 	}
+
+	// Verify local entity intelligence analyzes received document & text content cleanly.
+	docHits, err := rx.SearchUniversal(storage.SearchQuery{Query: "bridge-approval-gate"})
+	if err != nil || len(docHits) == 0 {
+		t.Fatalf("expected extracted gated.txt body to be FTS5 searchable, got %+v err=%v", docHits, err)
+	}
+	if analysis, err := rx.AnalyzeInboxItem(urlInbox[0].ID); err != nil || len(analysis.URLs) == 0 {
+		t.Fatalf("expected AnalyzeInboxItem to extract URL entity, got %+v err=%v", analysis, err)
+	}
 }
 
 func TestEngineRestartRecoveryAndPortRebind(t *testing.T) {

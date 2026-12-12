@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"github.com/bridge-connect/bridge/core/internal/discovery"
+	"github.com/bridge-connect/bridge/core/internal/intel"
 	"github.com/bridge-connect/bridge/core/internal/pairing"
 	"github.com/bridge-connect/bridge/core/internal/server"
 	"github.com/bridge-connect/bridge/core/internal/storage"
@@ -28,4 +29,5 @@ type (
 	HandoffPackage   = storage.HandoffPackage
 	SearchQuery      = storage.SearchQuery
 	SearchResult     = storage.SearchResult
+	AnalysisResult   = intel.AnalysisResult
 )

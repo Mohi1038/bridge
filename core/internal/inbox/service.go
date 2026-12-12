@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bridge-connect/bridge/core/internal/intel"
 	"github.com/bridge-connect/bridge/core/internal/storage"
 	"github.com/google/uuid"
 )
@@ -103,10 +104,13 @@ func (s *Service) IngestTransfer(tr *storage.TransferRecord, mimeHints map[int]s
 			if sha == "" {
 				sha = it.SHA256Expected
 			}
+			extractedBody := intel.ExtractTextFromFile(it.FinalPath)
+			analysis := intel.AnalyzeText(filepath.Base(it.RelPath), extractedBody, kind)
 			item = storage.InboxItem{
 				ID:               uuid.NewString(),
 				Kind:             kind,
 				Title:            filepath.Base(it.RelPath),
+				Body:             extractedBody,
 				RelPath:          it.RelPath,
 				LocalPath:        it.FinalPath,
 				SHA256:           sha,
@@ -115,7 +119,7 @@ func (s *Service) IngestTransfer(tr *storage.TransferRecord, mimeHints map[int]s
 				SourceDeviceID:   tr.PeerDeviceID,
 				SourceDeviceName: tr.PeerName,
 				TransferID:       tr.ID,
-				Tags:             []string{},
+				Tags:             analysis.SuggestedTags,
 				CreatedAt:        now,
 				UpdatedAt:        now,
 			}

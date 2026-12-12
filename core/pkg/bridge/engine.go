@@ -18,6 +18,7 @@ import (
 	"github.com/bridge-connect/bridge/core/internal/discovery"
 	"github.com/bridge-connect/bridge/core/internal/handoff"
 	"github.com/bridge-connect/bridge/core/internal/inbox"
+	"github.com/bridge-connect/bridge/core/internal/intel"
 	"github.com/bridge-connect/bridge/core/internal/pairing"
 	"github.com/bridge-connect/bridge/core/internal/search"
 	"github.com/bridge-connect/bridge/core/internal/server"
@@ -580,6 +581,59 @@ func (e *Engine) SearchUniversal(q storage.SearchQuery) ([]storage.SearchResult,
 // ReindexUniversalSearch rebuilds the FTS5 index across all local Bridge records.
 func (e *Engine) ReindexUniversalSearch() error {
 	return e.search.Reindex()
+}
+
+// AnalyzeInboxItem extracts local structured entities, tag suggestions, and summary from an Inbox item.
+func (e *Engine) AnalyzeInboxItem(id string) (intel.AnalysisResult, error) {
+	it, err := e.inbox.Get(id)
+	if err != nil || it == nil {
+		return intel.AnalysisResult{}, errors.New("inbox item not found")
+	}
+	return intel.AnalyzeText(it.Title, it.Body, it.Kind), nil
+}
+
+// FindRelatedInboxItems discovers locally related Inbox items sharing tags or search tokens.
+func (e *Engine) FindRelatedInboxItems(id string, limit int) ([]storage.InboxItem, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	target, err := e.inbox.Get(id)
+	if err != nil || target == nil {
+		return nil, errors.New("inbox item not found")
+	}
+	all, err := e.inbox.List(storage.InboxFilter{View: "all", Limit: 120})
+	if err != nil {
+		return nil, err
+	}
+	targetTags := make(map[string]struct{}, len(target.Tags))
+	for _, t := range target.Tags {
+		targetTags[t] = struct{}{}
+	}
+	var out []storage.InboxItem
+	for _, cand := range all {
+		if cand.ID == target.ID {
+			continue
+		}
+		score := 0
+		for _, t := range cand.Tags {
+			if _, ok := targetTags[t]; ok {
+				score += 2
+			}
+		}
+		if cand.Kind == target.Kind {
+			score++
+		}
+		if target.SourceDeviceID != "" && cand.SourceDeviceID == target.SourceDeviceID {
+			score++
+		}
+		if score >= 2 {
+			out = append(out, cand)
+			if len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
 }
 
 // SetClipboardPaused pauses or resumes automatic clipboard syncing.
