@@ -47,6 +47,9 @@ class BridgeRepository(private val context: Context) {
     private val _inboxItems = MutableStateFlow<List<InboxItemRecord>>(emptyList())
     val inboxItems: StateFlow<List<InboxItemRecord>> = _inboxItems.asStateFlow()
 
+    private val _handoffs = MutableStateFlow<List<HandoffPackageRecord>>(emptyList())
+    val handoffs: StateFlow<List<HandoffPackageRecord>> = _handoffs.asStateFlow()
+
     val stagingDir: File = File(context.filesDir, "bridge_staging").apply { mkdirs() }
 
     init {
@@ -58,6 +61,7 @@ class BridgeRepository(private val context: Context) {
             _transfers.value = dbHelper.loadTransfers()
             _auditLogs.value = dbHelper.loadAuditLogs()
             _inboxItems.value = dbHelper.loadInboxItems()
+            _handoffs.value = dbHelper.loadHandoffs()
         }
     }
 
@@ -326,6 +330,178 @@ class BridgeRepository(private val context: Context) {
             dbHelper.emptyInboxTrash()
             _inboxItems.value = dbHelper.loadInboxItems()
         }
+    }
+
+    fun isSafeHttpUrl(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return true
+        val uri = runCatching { android.net.Uri.parse(trimmed) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        return (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
+    }
+
+    fun upsertHandoff(pkg: HandoffPackageRecord) {
+        require(isSafeHttpUrl(pkg.url)) { "Only http:// and https:// URLs are permitted" }
+        synchronized(lock) {
+            dbHelper.upsertHandoff(pkg)
+            _handoffs.value = dbHelper.loadHandoffs()
+        }
+    }
+
+    fun acceptIncomingHandoff(pkg: HandoffPackageRecord): HandoffPackageRecord {
+        require(isSafeHttpUrl(pkg.url)) { "Rejected handoff with disallowed URL scheme" }
+        val normalized = pkg.copy(
+            direction = "receive",
+            status = "active",
+            tags = normalizeTags(pkg.tags),
+            updatedAt = System.currentTimeMillis(),
+        )
+        upsertHandoff(normalized)
+        recordAuditLog("handoff_received", normalized.sourceDeviceId, "Received handoff \"${normalized.title}\"", "info")
+        return normalized
+    }
+
+    fun markHandoffOpened(id: String): HandoffPackageRecord? {
+        synchronized(lock) {
+            dbHelper.updateHandoffStatus(id, "opened")
+            _handoffs.value = dbHelper.loadHandoffs()
+            return _handoffs.value.firstOrNull { it.id == id }
+        }
+    }
+
+    fun dismissHandoff(id: String) {
+        synchronized(lock) {
+            dbHelper.updateHandoffStatus(id, "dismissed")
+            _handoffs.value = dbHelper.loadHandoffs()
+        }
+    }
+
+    fun saveHandoffToInbox(id: String) {
+        val h = _handoffs.value.firstOrNull { it.id == id } ?: return
+        val body = listOf(h.url, h.selectedText, h.note).filter { it.isNotBlank() }.joinToString("\n\n")
+        val kind = when {
+            h.url.isNotBlank() && h.selectedText.isBlank() && h.note.isBlank() -> "url"
+            h.fileRef.isNotBlank() -> classifyFileKind(h.fileRef)
+            else -> "note"
+        }
+        val now = System.currentTimeMillis()
+        upsertInboxWithDedup(
+            InboxItemRecord(
+                id = java.util.UUID.randomUUID().toString(),
+                kind = kind,
+                title = h.title,
+                body = body,
+                localPath = h.fileRef,
+                sha256 = BridgeIdentity.sha256Hex("${h.title}\n$body\n${h.fileRef}".toByteArray(Charsets.UTF_8)),
+                sourceDeviceId = h.sourceDeviceId,
+                sourceDeviceName = h.sourceDeviceName,
+                sourceApp = "Handoff",
+                tags = h.tags,
+                createdAt = now,
+                updatedAt = now,
+            )
+        )
+    }
+
+    fun searchUniversal(query: String, sourceType: String = "all"): List<UniversalSearchHit> {
+        val tokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
+        val hits = mutableListOf<UniversalSearchHit>()
+
+        fun matches(hay: String): Boolean {
+            if (tokens.isEmpty()) return true
+            val low = hay.lowercase()
+            return tokens.all { it in low }
+        }
+
+        if (sourceType == "all" || sourceType == "inbox") {
+            _inboxItems.value.filter { it.deletedAt == 0L }.forEach { it ->
+                val hay = "${it.title}\n${it.body}\n${it.relPath}\n${it.sourceDeviceName}\n${it.tags.joinToString(" ")}"
+                if (matches(hay)) {
+                    hits.add(
+                        UniversalSearchHit(
+                            id = it.id,
+                            sourceType = "inbox",
+                            title = it.title,
+                            snippet = it.body.ifBlank { it.relPath }.take(140),
+                            deviceName = it.sourceDeviceName,
+                            targetRef = it.body.ifBlank { it.localPath },
+                            createdAt = it.updatedAt,
+                        )
+                    )
+                }
+            }
+        }
+        if (sourceType == "all" || sourceType == "handoff") {
+            _handoffs.value.filter { it.status != "dismissed" }.forEach { h ->
+                val hay = "${h.title}\n${h.url}\n${h.selectedText}\n${h.note}\n${h.sourceDeviceName}\n${h.tags.joinToString(" ")}"
+                if (matches(hay)) {
+                    hits.add(
+                        UniversalSearchHit(
+                            id = h.id,
+                            sourceType = "handoff",
+                            title = h.title,
+                            snippet = listOf(h.url, h.selectedText, h.note).filter { it.isNotBlank() }.joinToString(" · ").take(140),
+                            deviceName = h.sourceDeviceName,
+                            targetRef = h.url.ifBlank { h.fileRef },
+                            createdAt = h.updatedAt,
+                        )
+                    )
+                }
+            }
+        }
+        if (sourceType == "all" || sourceType == "transfer") {
+            _transfers.value.forEach { tr ->
+                val firstRel = tr.items.firstOrNull()?.relPath.orEmpty()
+                val hay = "${tr.peerName}\n$firstRel\n${tr.status}"
+                if (matches(hay)) {
+                    hits.add(
+                        UniversalSearchHit(
+                            id = tr.id,
+                            sourceType = "transfer",
+                            title = firstRel.ifBlank { "${tr.direction} (${tr.peerName})" },
+                            snippet = "${tr.status} · ${tr.totalFiles} item(s)",
+                            deviceName = tr.peerName,
+                            createdAt = tr.createdAt,
+                        )
+                    )
+                }
+            }
+        }
+        if (sourceType == "all" || sourceType == "clipboard") {
+            _clipboard.value.forEach { c ->
+                if (matches("${c.content}\n${c.peerName}\n${c.contentType}")) {
+                    hits.add(
+                        UniversalSearchHit(
+                            id = c.id,
+                            sourceType = "clipboard",
+                            title = deriveInboxTitle(c.content, "Clipboard"),
+                            snippet = c.content.take(140),
+                            deviceName = c.peerName,
+                            targetRef = c.content,
+                            createdAt = c.createdAt,
+                        )
+                    )
+                }
+            }
+        }
+        if (sourceType == "all" || sourceType == "device") {
+            _trustedDevices.value.filter { !it.revoked }.forEach { d ->
+                if (matches("${d.name}\n${d.os}\n${d.lastIp}")) {
+                    hits.add(
+                        UniversalSearchHit(
+                            id = d.deviceId,
+                            sourceType = "device",
+                            title = d.name,
+                            snippet = "${d.os} · ${d.lastIp}:${d.port}",
+                            deviceName = d.name,
+                            targetRef = d.deviceId,
+                            createdAt = d.lastSeenAt,
+                        )
+                    )
+                }
+            }
+        }
+        return hits.sortedByDescending { it.createdAt }.take(40)
     }
 
     private fun normalizeTags(raw: List<String>): List<String> =

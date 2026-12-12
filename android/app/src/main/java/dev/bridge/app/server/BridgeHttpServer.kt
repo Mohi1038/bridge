@@ -7,6 +7,7 @@ import android.provider.MediaStore
 import dev.bridge.app.crypto.BridgeIdentity
 import dev.bridge.app.data.BridgeRepository
 import dev.bridge.app.data.ClipboardItem
+import dev.bridge.app.data.HandoffPackageRecord
 import dev.bridge.app.data.PendingPairSession
 import dev.bridge.app.data.TransferItemState
 import dev.bridge.app.data.TransferRecord
@@ -215,6 +216,7 @@ class BridgeHttpServer(
                         handleCancel(id, trusted, out)
                     }
                     req.method == "POST" && path == "/v1/clipboard" -> handleClipboard(req, trusted, out)
+                    req.method == "POST" && path == "/v1/handoff" -> handleHandoff(req, trusted, out)
                     else -> writeJson(out, 404, JSONObject().put("error", "endpoint not found"))
                 }
             }
@@ -563,6 +565,49 @@ class BridgeHttpServer(
         repo.ingestClipboardToInbox(entry)
         onClipboardReceived(entry)
         writeJson(out, 200, JSONObject().put("id", entry.id).put("received", true))
+    }
+
+    private fun handleHandoff(req: HttpRequest, peer: TrustedDevice, out: OutputStream) {
+        val body = runCatching { JSONObject(req.body.toString(Charsets.UTF_8)) }.getOrNull()
+        if (body == null) {
+            writeJson(out, 400, JSONObject().put("error", "invalid json"))
+            return
+        }
+        val url = body.optString("url")
+        if (!repo.isSafeHttpUrl(url)) {
+            writeJson(out, 400, JSONObject().put("error", "disallowed URL scheme (http/https only)"))
+            return
+        }
+        val tagsList = mutableListOf<String>()
+        val arr = body.optJSONArray("tags")
+        if (arr != null) {
+            for (i in 0 until arr.length()) tagsList.add(arr.optString(i))
+        }
+        val pkg = HandoffPackageRecord(
+            id = body.optString("id").ifBlank { UUID.randomUUID().toString() },
+            direction = "receive",
+            contentType = body.optString("contentType", if (url.isNotBlank()) "url" else "context"),
+            sourceDeviceId = peer.deviceId,
+            sourceDeviceName = peer.name,
+            destinationDeviceId = identity.deviceId,
+            title = body.optString("title").ifBlank { url.ifBlank { "Shared Handoff" } },
+            url = url.trim(),
+            selectedText = body.optString("selectedText"),
+            note = body.optString("note"),
+            fileRef = body.optString("fileRef"),
+            tags = tagsList,
+            createdAt = body.optLong("createdAt", System.currentTimeMillis()),
+        )
+        val saved = repo.acceptIncomingHandoff(pkg)
+        writeJson(
+            out,
+            200,
+            JSONObject().apply {
+                put("id", saved.id)
+                put("title", saved.title)
+                put("status", saved.status)
+            },
+        )
     }
 
     private fun saveToDownloads(stagedFile: File, relPath: String, expectedSha: String, conflictPolicy: String): String? {

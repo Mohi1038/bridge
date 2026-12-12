@@ -12,7 +12,7 @@ import org.json.JSONArray
 class BridgeDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
     companion object {
         private const val DB_NAME = "bridge_android.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -76,12 +76,41 @@ class BridgeDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_transfers_created ON transfers(created_at DESC);")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);")
         createInboxTable(db)
+        createHandoffsTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             createInboxTable(db)
         }
+        if (oldVersion < 3) {
+            createHandoffsTable(db)
+        }
+    }
+
+    private fun createHandoffsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS handoffs (
+                id TEXT PRIMARY KEY,
+                direction TEXT NOT NULL,
+                content_type TEXT NOT NULL,
+                source_device_id TEXT NOT NULL DEFAULT '',
+                source_device_name TEXT NOT NULL DEFAULT '',
+                destination_device_id TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL,
+                url TEXT NOT NULL DEFAULT '',
+                selected_text TEXT NOT NULL DEFAULT '',
+                note TEXT NOT NULL DEFAULT '',
+                file_ref TEXT NOT NULL DEFAULT '',
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_handoffs_updated ON handoffs(updated_at DESC);")
     }
 
     private fun createInboxTable(db: SQLiteDatabase) {
@@ -407,5 +436,76 @@ class BridgeDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             createdAt = c.getLong(17),
             updatedAt = c.getLong(18),
         )
+    }
+
+    fun upsertHandoff(h: HandoffPackageRecord) {
+        val arr = JSONArray()
+        h.tags.forEach { arr.put(it) }
+        val cv = ContentValues().apply {
+            put("id", h.id)
+            put("direction", h.direction)
+            put("content_type", h.contentType)
+            put("source_device_id", h.sourceDeviceId)
+            put("source_device_name", h.sourceDeviceName)
+            put("destination_device_id", h.destinationDeviceId)
+            put("title", h.title)
+            put("url", h.url)
+            put("selected_text", h.selectedText)
+            put("note", h.note)
+            put("file_ref", h.fileRef)
+            put("tags_json", arr.toString())
+            put("status", h.status)
+            put("created_at", h.createdAt)
+            put("updated_at", h.updatedAt)
+        }
+        writableDatabase.insertWithOnConflict("handoffs", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun loadHandoffs(limit: Int = 100): List<HandoffPackageRecord> {
+        val out = mutableListOf<HandoffPackageRecord>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, direction, content_type, source_device_id, source_device_name, destination_device_id,
+                   title, url, selected_text, note, file_ref, tags_json, status, created_at, updated_at
+            FROM handoffs WHERE status != 'dismissed' ORDER BY updated_at DESC LIMIT ?
+            """.trimIndent(),
+            arrayOf(limit.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                val tags = mutableListOf<String>()
+                val arr = runCatching { JSONArray(c.getString(11)) }.getOrNull()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) tags.add(arr.getString(i))
+                }
+                out.add(
+                    HandoffPackageRecord(
+                        id = c.getString(0),
+                        direction = c.getString(1),
+                        contentType = c.getString(2),
+                        sourceDeviceId = c.getString(3),
+                        sourceDeviceName = c.getString(4),
+                        destinationDeviceId = c.getString(5),
+                        title = c.getString(6),
+                        url = c.getString(7),
+                        selectedText = c.getString(8),
+                        note = c.getString(9),
+                        fileRef = c.getString(10),
+                        tags = tags,
+                        status = c.getString(12),
+                        createdAt = c.getLong(13),
+                        updatedAt = c.getLong(14),
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun updateHandoffStatus(id: String, status: String) {
+        val cv = ContentValues().apply {
+            put("status", status)
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.update("handoffs", cv, "id = ?", arrayOf(id))
     }
 }

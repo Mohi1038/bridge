@@ -7,6 +7,7 @@ import android.provider.OpenableColumns
 import dev.bridge.app.crypto.BridgeIdentity
 import dev.bridge.app.data.BridgeRepository
 import dev.bridge.app.data.ClipboardItem
+import dev.bridge.app.data.HandoffPackageRecord
 import dev.bridge.app.data.QrPairingPayload
 import dev.bridge.app.data.TransferItemState
 import dev.bridge.app.data.TransferRecord
@@ -485,6 +486,62 @@ class BridgeClient(
                 content = text,
             )
         )
+    }
+
+    fun sendHandoff(
+        peer: TrustedDevice,
+        title: String,
+        url: String,
+        selectedText: String,
+        note: String,
+        tags: List<String> = emptyList(),
+    ): HandoffPackageRecord {
+        val cleanUrl = url.trim()
+        require(repo.isSafeHttpUrl(cleanUrl)) { "Only http:// and https:// URLs are allowed for Handoff" }
+        val cleanTitle = title.trim().ifBlank { cleanUrl.ifBlank { selectedText.trim().take(72).ifBlank { "Shared Handoff" } } }
+        val now = System.currentTimeMillis()
+        val pkg = HandoffPackageRecord(
+            id = UUID.randomUUID().toString(),
+            direction = "send",
+            contentType = if (cleanUrl.isNotBlank()) "url" else "context",
+            sourceDeviceId = identity.deviceId,
+            sourceDeviceName = repo.getSettings().deviceName,
+            destinationDeviceId = peer.deviceId,
+            title = cleanTitle,
+            url = cleanUrl,
+            selectedText = selectedText.trim(),
+            note = note.trim(),
+            tags = tags.map { it.trim().lowercase().removePrefix("#") }.filter { it.isNotBlank() }.distinct(),
+            status = "active",
+            createdAt = now,
+            updatedAt = now,
+        )
+        val client = tlsClient(peer.deviceId, peer.certSha256)
+        val tagsArr = JSONArray()
+        pkg.tags.forEach { tag -> tagsArr.put(tag) }
+        val payload = JSONObject().apply {
+            put("id", pkg.id)
+            put("contentType", pkg.contentType)
+            put("sourceDeviceId", pkg.sourceDeviceId)
+            put("sourceDeviceName", pkg.sourceDeviceName)
+            put("destinationDeviceId", pkg.destinationDeviceId)
+            put("title", pkg.title)
+            put("url", pkg.url)
+            put("selectedText", pkg.selectedText)
+            put("note", pkg.note)
+            put("tags", tagsArr)
+            put("createdAt", pkg.createdAt)
+        }
+        val req = Request.Builder()
+            .url("https://${peer.lastIp}:${peer.port}/v1/handoff")
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) error("Handoff rejected (${r.code}): ${r.body?.string()}")
+        }
+        repo.upsertHandoff(pkg)
+        repo.recordAuditLog("handoff_sent", peer.deviceId, "Sent handoff \"${pkg.title}\" to ${peer.name}", "info")
+        return pkg
     }
 
     private fun waitForApproval(client: OkHttpClient, baseUrl: String, transferId: String) {

@@ -117,3 +117,31 @@ data class InboxItemRecord(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
+
+data class HandoffPackageRecord(
+    val id: String,
+    val direction: String,   // "send" | "receive"
+    val contentType: String, // "url" | "document" | "context"
+    val sourceDeviceId: String = "",
+    val sourceDeviceName: String = "",
+    val destinationDeviceId: String = "",
+    val title: String,
+    val url: String = "",
+    val selectedText: String = "",
+    val note: String = "",
+    val fileRef: String = "",
+    val tags: List<String> = emptyList(),
+    val status: String = "active", // "active" | "opened" | "dismissed"
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+data class UniversalSearchHit(
+    val id: String,
+    val sourceType: String, // "inbox" | "handoff" | "transfer" | "clipboard" | "device"
+    val title: String,
+    val snippet: String,
+    val deviceName: String,
+    val targetRef: String = "",
+    val createdAt: Long = 0L,
+)
