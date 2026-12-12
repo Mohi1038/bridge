@@ -393,6 +393,14 @@ class BridgeHttpServer(
             items = items,
         )
         repo.upsertTransfer(tr)
+        if (autoAccept && (kind == "text" || kind == "url")) {
+            val doneItems = tr.items.map { it.copy(status = "completed") }
+            val completed = tr.copy(status = "completed", transferredBytes = tr.totalBytes, items = doneItems)
+            repo.upsertTransfer(completed)
+            repo.ingestTransferToInbox(completed)
+            writeJson(out, 200, buildInitResponse(completed))
+            return
+        }
         if (status == "pending_approval") {
             onIncomingApproval(tr)
         }
@@ -507,7 +515,9 @@ class BridgeHttpServer(
             savedPaths.put(saved)
         }
         File(repo.stagingDir, transferId).deleteRecursively()
-        repo.upsertTransfer(tr.copy(status = "completed", transferredBytes = tr.totalBytes))
+        val completed = tr.copy(status = "completed", transferredBytes = tr.totalBytes)
+        repo.upsertTransfer(completed)
+        repo.ingestTransferToInbox(completed)
         writeJson(
             out,
             200,
@@ -550,6 +560,7 @@ class BridgeHttpServer(
         )
         repo.recordRemoteClipboardHash(content)
         repo.addClipboardItem(entry)
+        repo.ingestClipboardToInbox(entry)
         onClipboardReceived(entry)
         writeJson(out, 200, JSONObject().put("id", entry.id).put("received", true))
     }

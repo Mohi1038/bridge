@@ -44,6 +44,9 @@ class BridgeRepository(private val context: Context) {
     private val _auditLogs = MutableStateFlow<List<AuditLogRecord>>(emptyList())
     val auditLogs: StateFlow<List<AuditLogRecord>> = _auditLogs.asStateFlow()
 
+    private val _inboxItems = MutableStateFlow<List<InboxItemRecord>>(emptyList())
+    val inboxItems: StateFlow<List<InboxItemRecord>> = _inboxItems.asStateFlow()
+
     val stagingDir: File = File(context.filesDir, "bridge_staging").apply { mkdirs() }
 
     init {
@@ -51,8 +54,10 @@ class BridgeRepository(private val context: Context) {
             _trustedDevices.value = loadDevices()
             _clipboard.value = loadClipboard()
             dbHelper.recoverInterruptedTransfers()
+            dbHelper.purgeExpiredTrash(System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000)
             _transfers.value = dbHelper.loadTransfers()
             _auditLogs.value = dbHelper.loadAuditLogs()
+            _inboxItems.value = dbHelper.loadInboxItems()
         }
     }
 
@@ -176,6 +181,168 @@ class BridgeRepository(private val context: Context) {
         synchronized(lock) {
             dbHelper.recordAuditLog(eventType, actorDeviceId, summary, severity)
             _auditLogs.value = dbHelper.loadAuditLogs()
+        }
+    }
+
+    fun createLocalInboxNote(title: String, body: String, tags: List<String> = emptyList(), deviceName: String = "Android"): InboxItemRecord {
+        val cleanBody = body.trim()
+        val cleanTitle = title.trim().ifBlank { deriveInboxTitle(cleanBody, "Untitled note") }
+        val kind = if (title.isBlank() && classifyClipboardType(cleanBody) == "url") "url" else "note"
+        val now = System.currentTimeMillis()
+        val item = InboxItemRecord(
+            id = java.util.UUID.randomUUID().toString(),
+            kind = kind,
+            title = cleanTitle,
+            body = cleanBody,
+            sha256 = BridgeIdentity.sha256Hex("$cleanTitle\n$cleanBody".toByteArray(Charsets.UTF_8)),
+            mimeType = "text/plain",
+            sizeBytes = cleanBody.length.toLong(),
+            sourceDeviceName = deviceName,
+            sourceApp = "Bridge",
+            tags = normalizeTags(tags),
+            createdAt = now,
+            updatedAt = now,
+        )
+        upsertInboxWithDedup(item)
+        return item
+    }
+
+    fun ingestTransferToInbox(tr: TransferRecord) {
+        if (tr.direction != "receive" || tr.status != "completed") return
+        val now = System.currentTimeMillis()
+        tr.items.forEach { it ->
+            if (it.status == "skipped") return@forEach
+            val item = if (tr.kind == "text" || tr.kind == "url") {
+                val k = classifyClipboardType(it.textContent).let { ct -> if (ct == "text") "text" else ct }
+                InboxItemRecord(
+                    id = java.util.UUID.randomUUID().toString(),
+                    kind = k,
+                    title = deriveInboxTitle(it.textContent, "Shared $k"),
+                    body = it.textContent,
+                    sha256 = BridgeIdentity.sha256Hex(it.textContent.toByteArray(Charsets.UTF_8)),
+                    mimeType = "text/plain",
+                    sizeBytes = it.textContent.length.toLong(),
+                    sourceDeviceId = tr.peerDeviceId,
+                    sourceDeviceName = tr.peerName,
+                    transferId = tr.id,
+                    createdAt = now,
+                    updatedAt = now,
+                )
+            } else {
+                InboxItemRecord(
+                    id = java.util.UUID.randomUUID().toString(),
+                    kind = classifyFileKind(it.relPath),
+                    title = File(it.relPath).name.ifBlank { it.relPath },
+                    relPath = it.relPath,
+                    localPath = it.finalPath,
+                    sha256 = it.sha256Expected,
+                    sizeBytes = it.sizeBytes,
+                    sourceDeviceId = tr.peerDeviceId,
+                    sourceDeviceName = tr.peerName,
+                    transferId = tr.id,
+                    createdAt = now,
+                    updatedAt = now,
+                )
+            }
+            upsertInboxWithDedup(item)
+        }
+    }
+
+    fun ingestClipboardToInbox(entry: ClipboardItem) {
+        val kind = if (entry.contentType == "text") "clipboard" else entry.contentType
+        val item = InboxItemRecord(
+            id = java.util.UUID.randomUUID().toString(),
+            kind = kind,
+            title = deriveInboxTitle(entry.content, "Clipboard item"),
+            body = entry.content,
+            sha256 = BridgeIdentity.sha256Hex(entry.content.toByteArray(Charsets.UTF_8)),
+            mimeType = "text/plain",
+            sizeBytes = entry.content.length.toLong(),
+            sourceDeviceId = entry.peerDeviceId,
+            sourceDeviceName = entry.peerName,
+            createdAt = entry.createdAt,
+            updatedAt = entry.createdAt,
+        )
+        upsertInboxWithDedup(item)
+    }
+
+    private fun upsertInboxWithDedup(item: InboxItemRecord) {
+        synchronized(lock) {
+            val existing = dbHelper.findActiveInboxBySha(item.sha256, item.kind)
+            val merged = if (existing != null) {
+                existing.copy(
+                    updatedAt = item.updatedAt,
+                    sourceDeviceId = item.sourceDeviceId,
+                    sourceDeviceName = item.sourceDeviceName,
+                    localPath = item.localPath.ifBlank { existing.localPath },
+                    transferId = item.transferId.ifBlank { existing.transferId },
+                    archived = false,
+                )
+            } else {
+                item
+            }
+            dbHelper.upsertInboxItem(merged)
+            _inboxItems.value = dbHelper.loadInboxItems()
+        }
+    }
+
+    fun toggleInboxPin(id: String, pinned: Boolean) {
+        synchronized(lock) {
+            dbHelper.setInboxPinned(id, pinned)
+            _inboxItems.value = dbHelper.loadInboxItems()
+        }
+    }
+
+    fun setInboxArchived(id: String, archived: Boolean) {
+        synchronized(lock) {
+            dbHelper.setInboxArchived(id, archived)
+            _inboxItems.value = dbHelper.loadInboxItems()
+        }
+    }
+
+    fun updateInboxTags(id: String, tags: List<String>) {
+        synchronized(lock) {
+            dbHelper.updateInboxTags(id, normalizeTags(tags))
+            _inboxItems.value = dbHelper.loadInboxItems()
+        }
+    }
+
+    fun trashInboxItem(id: String) {
+        synchronized(lock) {
+            dbHelper.softDeleteInboxItem(id)
+            _inboxItems.value = dbHelper.loadInboxItems()
+        }
+    }
+
+    fun restoreInboxItem(id: String) {
+        synchronized(lock) {
+            dbHelper.restoreInboxItem(id)
+            _inboxItems.value = dbHelper.loadInboxItems()
+        }
+    }
+
+    fun emptyInboxTrash() {
+        synchronized(lock) {
+            dbHelper.emptyInboxTrash()
+            _inboxItems.value = dbHelper.loadInboxItems()
+        }
+    }
+
+    private fun normalizeTags(raw: List<String>): List<String> =
+        raw.map { it.trim().lowercase().removePrefix("#") }.filter { it.isNotBlank() }.distinct()
+
+    private fun deriveInboxTitle(body: String, fallback: String): String {
+        val firstLine = body.lineSequence().map { it.trim() }.firstOrNull { it.isNotBlank() } ?: return fallback
+        return if (firstLine.length > 72) firstLine.take(72) + "..." else firstLine
+    }
+
+    private fun classifyFileKind(relPath: String): String {
+        val ext = relPath.substringAfterLast('.', "").lowercase()
+        return when (ext) {
+            "png", "jpg", "jpeg", "webp", "gif", "heic", "svg" -> "image"
+            "pdf", "doc", "docx", "md", "txt", "csv", "xlsx", "pptx" -> "document"
+            "kt", "java", "go", "ts", "tsx", "js", "py", "rs", "json", "yaml", "yml" -> "code"
+            else -> "file"
         }
     }
 

@@ -77,6 +77,7 @@ class MainActivity : ComponentActivity() {
     private val incomingApprovalState = mutableStateOf<TransferRecord?>(null)
     private val pendingSharedUrisState = mutableStateOf<List<Uri>>(emptyList())
     private val pendingSharedTextState = mutableStateOf("")
+    private val pendingSharedSubjectState = mutableStateOf("")
     private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var clipboardManager: ClipboardManager
     private var clipListener: ClipboardManager.OnPrimaryClipChangedListener? = null
@@ -143,10 +144,12 @@ class MainActivity : ComponentActivity() {
                     incomingApproval = incomingApprovalState.value,
                     pendingSharedUris = pendingSharedUrisState.value,
                     pendingSharedText = pendingSharedTextState.value,
+                    pendingSharedSubject = pendingSharedSubjectState.value,
                     onClearIncomingApproval = { incomingApprovalState.value = null },
                     onClearPendingShare = {
                         pendingSharedUrisState.value = emptyList()
                         pendingSharedTextState.value = ""
+                        pendingSharedSubjectState.value = ""
                     },
                 )
             }
@@ -170,12 +173,15 @@ class MainActivity : ComponentActivity() {
                     intent.getParcelableExtra(Intent.EXTRA_STREAM)
                 }
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+                val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
                 if (uri != null) {
                     pendingSharedUrisState.value = listOf(uri)
                     pendingSharedTextState.value = ""
+                    pendingSharedSubjectState.value = subject
                 } else if (text.isNotBlank()) {
                     pendingSharedUrisState.value = emptyList()
                     pendingSharedTextState.value = text
+                    pendingSharedSubjectState.value = subject
                 }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
@@ -188,6 +194,7 @@ class MainActivity : ComponentActivity() {
                 if (!uris.isNullOrEmpty()) {
                     pendingSharedUrisState.value = uris
                     pendingSharedTextState.value = ""
+                    pendingSharedSubjectState.value = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
                 }
             }
         }
@@ -212,6 +219,7 @@ private fun BridgeAppScreen(
     incomingApproval: TransferRecord?,
     pendingSharedUris: List<Uri>,
     pendingSharedText: String,
+    pendingSharedSubject: String,
     onClearIncomingApproval: () -> Unit,
     onClearPendingShare: () -> Unit,
 ) {
@@ -224,6 +232,7 @@ private fun BridgeAppScreen(
     val transfers by repo.transfers.collectAsState()
     val clipboardHistory by repo.clipboard.collectAsState()
     val pendingPairs by repo.pendingPairs.collectAsState()
+    val inboxItems by repo.inboxItems.collectAsState()
     val auditLogs by repo.auditLogs.collectAsState()
     val settings by repo.settings.collectAsState()
     val clipboardPaused by repo.clipboardPaused.collectAsState()
@@ -249,7 +258,7 @@ private fun BridgeAppScreen(
             return@rememberLauncherForActivityResult
         }
         statusBanner = ""
-        activeTab = 1
+        activeTab = 2
         scope.launch(Dispatchers.IO) {
             runCatching { client.sendFiles(context.contentResolver, uris, peer) }
                 .onFailure { err -> withContext(Dispatchers.Main) { statusBanner = err.message ?: "Send failed" } }
@@ -265,7 +274,7 @@ private fun BridgeAppScreen(
             return@rememberLauncherForActivityResult
         }
         statusBanner = ""
-        activeTab = 1
+        activeTab = 2
         scope.launch(Dispatchers.IO) {
             runCatching { client.sendFolderTree(context.contentResolver, treeUri, peer) }
                 .onFailure { err -> withContext(Dispatchers.Main) { statusBanner = err.message ?: "Folder send failed" } }
@@ -274,6 +283,7 @@ private fun BridgeAppScreen(
 
     val tabs = listOf(
         "Home" to Icons.Outlined.Home,
+        "Inbox" to Icons.Outlined.Inbox,
         "Transfers" to Icons.Outlined.SwapVert,
         "Clipboard" to Icons.Outlined.ContentPaste,
         "Devices" to Icons.Outlined.Devices,
@@ -288,7 +298,7 @@ private fun BridgeAppScreen(
                         selected = activeTab == idx,
                         onClick = { activeTab = idx },
                         icon = { Icon(icon, contentDescription = label, modifier = Modifier.size(20.dp)) },
-                        label = { Text(label, fontSize = 11.sp) },
+                        label = { Text(label, fontSize = 10.sp, maxLines = 1, softWrap = false) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = BridgeColors.TextPrimary,
                             unselectedIconColor = BridgeColors.TextSecondary,
@@ -389,6 +399,7 @@ private fun BridgeAppScreen(
                     selectedId = targetDevice?.deviceId.orEmpty(),
                     pendingSharedCount = pendingSharedUris.size,
                     pendingSharedText = pendingSharedText,
+                    pendingSharedSubject = pendingSharedSubject,
                     onSelectDevice = { selectedDeviceId = it },
                     onPickFiles = { filePicker.launch(arrayOf("*/*")) },
                     onPickFolder = { folderPicker.launch(null) },
@@ -402,7 +413,7 @@ private fun BridgeAppScreen(
                             val urisToSend = pendingSharedUris
                             val textToSend = pendingSharedText
                             onClearPendingShare()
-                            activeTab = 1
+                            activeTab = 2
                             scope.launch(Dispatchers.IO) {
                                 runCatching {
                                     if (urisToSend.isNotEmpty()) {
@@ -416,13 +427,47 @@ private fun BridgeAppScreen(
                             }
                         }
                     },
+                    onSaveSharedToInbox = {
+                        if (pendingSharedText.isNotBlank()) {
+                            repo.createLocalInboxNote(
+                                title = pendingSharedSubject,
+                                body = pendingSharedText,
+                                deviceName = settings.deviceName,
+                            )
+                            onClearPendingShare()
+                            activeTab = 1
+                        }
+                    },
                     onDismissShared = onClearPendingShare,
                     onPairDiscovered = { peer ->
                         pairPrefillAddr = "${peer.host}:${peer.port}"
                         showPairDialog = true
                     },
                 )
-                1 -> TransfersSection(
+                1 -> InboxSection(
+                    items = inboxItems,
+                    deviceName = settings.deviceName,
+                    onCreateNote = { title, body, tags ->
+                        repo.createLocalInboxNote(title, body, tags, settings.deviceName)
+                    },
+                    onTogglePin = { item -> repo.toggleInboxPin(item.id, !item.pinned) },
+                    onToggleArchive = { item -> repo.setInboxArchived(item.id, !item.archived) },
+                    onUpdateTags = { item, tags -> repo.updateInboxTags(item.id, tags) },
+                    onTrash = { item -> repo.trashInboxItem(item.id) },
+                    onRestore = { item -> repo.restoreInboxItem(item.id) },
+                    onEmptyTrash = { repo.emptyInboxTrash() },
+                    onCopy = { text ->
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("Bridge", text))
+                    },
+                    onOpenUrl = { url ->
+                        val parsed = runCatching { Uri.parse(url.trim()) }.getOrNull()
+                        if (parsed != null && (parsed.scheme == "http" || parsed.scheme == "https")) {
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, parsed)) }
+                        }
+                    },
+                )
+                2 -> TransfersSection(
                     transfers = transfers,
                     onPause = { id -> client.pauseTransfer(id) },
                     onResume = { tr ->
@@ -441,7 +486,7 @@ private fun BridgeAppScreen(
                         scope.launch(Dispatchers.IO) { client.cancelTransfer(tr.id, peer) }
                     },
                 )
-                2 -> ClipboardSection(
+                3 -> ClipboardSection(
                     clipboardEnabled = settings.clipboardSync,
                     paused = clipboardPaused,
                     target = targetDevice,
@@ -546,11 +591,13 @@ private fun HomeSection(
     selectedId: String,
     pendingSharedCount: Int,
     pendingSharedText: String,
+    pendingSharedSubject: String,
     onSelectDevice: (String) -> Unit,
     onPickFiles: () -> Unit,
     onPickFolder: () -> Unit,
     onSendText: () -> Unit,
     onSendShared: () -> Unit,
+    onSaveSharedToInbox: () -> Unit,
     onDismissShared: () -> Unit,
     onPairDiscovered: (DiscoveredDevice) -> Unit,
 ) {
@@ -579,7 +626,7 @@ private fun HomeSection(
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = if (pendingSharedCount > 0) "Ready to share $pendingSharedCount item(s)" else "Ready to share text",
+                        text = if (pendingSharedCount > 0) "Ready to share $pendingSharedCount item(s)" else (pendingSharedSubject.ifBlank { "Ready to share text" }),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = BridgeColors.TextPrimary,
@@ -592,13 +639,22 @@ private fun HomeSection(
                             maxLines = 2,
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Button(
                             onClick = onSendShared,
                             shape = RoundedCornerShape(8.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background),
                         ) {
                             Text("Send to Selected", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                        }
+                        if (pendingSharedText.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = onSaveSharedToInbox,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, BridgeColors.Border),
+                            ) {
+                                Text("Save to Inbox", fontSize = 12.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
+                            }
                         }
                         OutlinedButton(
                             onClick = onDismissShared,
@@ -743,6 +799,248 @@ private fun HomeSection(
             fontFamily = FontFamily.Monospace,
             fontSize = 11.sp,
             color = BridgeColors.TextSecondary,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun InboxSection(
+    items: List<InboxItemRecord>,
+    deviceName: String,
+    onCreateNote: (String, String, List<String>) -> Unit,
+    onTogglePin: (InboxItemRecord) -> Unit,
+    onToggleArchive: (InboxItemRecord) -> Unit,
+    onUpdateTags: (InboxItemRecord, List<String>) -> Unit,
+    onTrash: (InboxItemRecord) -> Unit,
+    onRestore: (InboxItemRecord) -> Unit,
+    onEmptyTrash: () -> Unit,
+    onCopy: (String) -> Unit,
+    onOpenUrl: (String) -> Unit,
+) {
+    var viewMode by remember { mutableStateOf("all") }
+    var query by remember { mutableStateOf("") }
+    var showNewNote by remember { mutableStateOf(false) }
+    var selectedItem by remember { mutableStateOf<InboxItemRecord?>(null) }
+
+    val filtered = remember(items, viewMode, query) {
+        val needle = query.trim().lowercase()
+        items.filter { item ->
+            val inView = when (viewMode) {
+                "trash" -> item.deletedAt > 0L
+                "archived" -> item.deletedAt == 0L && item.archived
+                "pinned" -> item.deletedAt == 0L && item.pinned
+                else -> item.deletedAt == 0L && !item.archived
+            }
+            if (!inView) return@filter false
+            if (needle.isBlank()) return@filter true
+            val hay = "${item.title}\n${item.body}\n${item.relPath}\n${item.sourceDeviceName}\n${item.tags.joinToString(" ")}".lowercase()
+            needle in hay
+        }
+    }
+
+    val fmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.US) }
+
+    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Inbox", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = BridgeColors.TextPrimary)
+            if (viewMode == "trash") {
+                OutlinedButton(
+                    onClick = onEmptyTrash,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, BridgeColors.Danger.copy(alpha = 0.6f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text("Empty Trash", fontSize = 11.sp, color = BridgeColors.Danger, maxLines = 1, softWrap = false)
+                }
+            } else {
+                Button(
+                    onClick = { showNewNote = true },
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    Text("+ Note", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("Search inbox items or #tags...", fontSize = 12.sp) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("all" to "All", "pinned" to "Pinned", "archived" to "Archived", "trash" to "Trash").forEach { (id, label) ->
+                val selected = viewMode == id
+                Surface(
+                    onClick = { viewMode = id },
+                    color = if (selected) BridgeColors.Elevated else BridgeColors.Surface,
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, if (selected) BridgeColors.TextPrimary else BridgeColors.Border),
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 11.sp,
+                        color = if (selected) BridgeColors.TextPrimary else BridgeColors.TextSecondary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+
+        if (filtered.isEmpty()) {
+            Surface(color = BridgeColors.Surface, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, BridgeColors.Border), modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = if (viewMode == "trash") "Trash is empty." else "No inbox items yet. Received files, links, notes, and clips appear here.",
+                    fontSize = 12.sp,
+                    color = BridgeColors.TextSecondary,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(filtered, key = { it.id }) { item ->
+                    Surface(
+                        onClick = { selectedItem = item },
+                        color = BridgeColors.Surface,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, BridgeColors.Border),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(item.title, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = BridgeColors.TextPrimary, maxLines = 1, modifier = Modifier.weight(1f))
+                                if (item.pinned) {
+                                    Text("PINNED", fontSize = 10.sp, color = BridgeColors.Warning)
+                                }
+                            }
+                            Text(
+                                "${item.kind} · ${item.sourceDeviceName.ifBlank { deviceName }} · ${fmt.format(Date(item.updatedAt))}",
+                                fontSize = 11.sp,
+                                color = BridgeColors.TextSecondary,
+                            )
+                            if (item.tags.isNotEmpty()) {
+                                Text(item.tags.joinToString(" ") { "#$it" }, fontSize = 10.sp, color = BridgeColors.Success)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showNewNote) {
+        var title by remember { mutableStateOf("") }
+        var body by remember { mutableStateOf("") }
+        var tagsRaw by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showNewNote = false },
+            containerColor = BridgeColors.Surface,
+            title = { Text("New Inbox Note", color = BridgeColors.TextPrimary, fontSize = 16.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title (optional)") }, singleLine = true)
+                    OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("Note or URL") }, minLines = 3)
+                    OutlinedTextField(value = tagsRaw, onValueChange = { tagsRaw = it }, label = { Text("Tags (comma separated)") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (body.isNotBlank() || title.isNotBlank()) {
+                            onCreateNote(title, body, tagsRaw.split(',').map { it.trim() }.filter { it.isNotBlank() })
+                            showNewNote = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background),
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewNote = false }) { Text("Cancel", color = BridgeColors.TextSecondary) }
+            },
+        )
+    }
+
+    selectedItem?.let { current ->
+        val latest = items.firstOrNull { it.id == current.id } ?: current
+        var tagInput by remember(latest.id, latest.tags) { mutableStateOf(latest.tags.joinToString(", ")) }
+        AlertDialog(
+            onDismissRequest = { selectedItem = null },
+            containerColor = BridgeColors.Surface,
+            title = { Text(latest.title, color = BridgeColors.TextPrimary, fontSize = 15.sp) },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${latest.kind.uppercase()} · ${latest.sourceDeviceName.ifBlank { deviceName }}", fontSize = 11.sp, color = BridgeColors.TextSecondary)
+                    if (latest.body.isNotBlank()) {
+                        Surface(color = BridgeColors.Background, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, BridgeColors.Border), modifier = Modifier.fillMaxWidth()) {
+                            Text(latest.body, fontSize = 12.sp, color = BridgeColors.TextPrimary, modifier = Modifier.padding(10.dp))
+                        }
+                    } else if (latest.localPath.isNotBlank()) {
+                        Text("Saved: ${latest.localPath} (${formatBytes(latest.sizeBytes)})", fontSize = 11.sp, color = BridgeColors.TextPrimary)
+                    }
+                    OutlinedTextField(
+                        value = tagInput,
+                        onValueChange = { tagInput = it },
+                        label = { Text("Tags (comma separated)") },
+                        singleLine = true,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = { onCopy(latest.body.ifBlank { latest.localPath.ifBlank { latest.title } }) },
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, BridgeColors.Border),
+                        ) { Text("Copy", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
+                        if (latest.kind == "url" && (latest.body.trim().startsWith("http://") || latest.body.trim().startsWith("https://"))) {
+                            OutlinedButton(
+                                onClick = { onOpenUrl(latest.body) },
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, BridgeColors.Border),
+                            ) { Text("Open Link", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
+                        }
+                        if (latest.deletedAt == 0L) {
+                            OutlinedButton(
+                                onClick = { onTogglePin(latest) },
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, BridgeColors.Border),
+                            ) { Text(if (latest.pinned) "Unpin" else "Pin", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
+                            OutlinedButton(
+                                onClick = { onToggleArchive(latest); selectedItem = null },
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, BridgeColors.Border),
+                            ) { Text(if (latest.archived) "Unarchive" else "Archive", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
+                            OutlinedButton(
+                                onClick = { onTrash(latest); selectedItem = null },
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, BridgeColors.Danger.copy(alpha = 0.6f)),
+                            ) { Text("Trash", fontSize = 11.sp, color = BridgeColors.Danger, maxLines = 1, softWrap = false) }
+                        } else {
+                            OutlinedButton(
+                                onClick = { onRestore(latest); selectedItem = null },
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, BridgeColors.Border),
+                            ) { Text("Restore", fontSize = 11.sp, color = BridgeColors.Success, maxLines = 1, softWrap = false) }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onUpdateTags(latest, tagInput.split(',').map { it.trim() }.filter { it.isNotBlank() })
+                        selectedItem = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background),
+                ) { Text("Done") }
+            },
+            dismissButton = {
+                TextButton(onClick = { selectedItem = null }) { Text("Close", color = BridgeColors.TextSecondary) }
+            },
         )
     }
 }

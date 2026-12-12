@@ -12,7 +12,7 @@ import org.json.JSONArray
 class BridgeDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
     companion object {
         private const val DB_NAME = "bridge_android.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -75,10 +75,43 @@ class BridgeDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_transfers_created ON transfers(created_at DESC);")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);")
+        createInboxTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Versioned migrations go here cleanly when DB_VERSION increments.
+        if (oldVersion < 2) {
+            createInboxTable(db)
+        }
+    }
+
+    private fun createInboxTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS inbox_items (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL DEFAULT '',
+                rel_path TEXT NOT NULL DEFAULT '',
+                local_path TEXT NOT NULL DEFAULT '',
+                sha256 TEXT NOT NULL DEFAULT '',
+                mime_type TEXT NOT NULL DEFAULT '',
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                source_device_id TEXT NOT NULL DEFAULT '',
+                source_device_name TEXT NOT NULL DEFAULT '',
+                source_app TEXT NOT NULL DEFAULT '',
+                transfer_id TEXT NOT NULL DEFAULT '',
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                pinned INTEGER NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0,
+                deleted_at INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_inbox_created ON inbox_items(pinned DESC, updated_at DESC);")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_inbox_sha256 ON inbox_items(sha256);")
     }
 
     fun recoverInterruptedTransfers() {
@@ -234,5 +267,145 @@ class BridgeDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             }
         }
         return out
+    }
+
+    fun findActiveInboxBySha(sha: String, kind: String): InboxItemRecord? {
+        if (sha.isBlank()) return null
+        readableDatabase.rawQuery(
+            """
+            SELECT id, kind, title, body, rel_path, local_path, sha256, mime_type, size_bytes,
+                   source_device_id, source_device_name, source_app, transfer_id, tags_json,
+                   pinned, archived, deleted_at, created_at, updated_at
+            FROM inbox_items WHERE sha256 = ? AND kind = ? AND deleted_at = 0 ORDER BY updated_at DESC LIMIT 1
+            """.trimIndent(),
+            arrayOf(sha, kind),
+        ).use { c ->
+            return if (c.moveToFirst()) readInboxRow(c) else null
+        }
+    }
+
+    fun upsertInboxItem(item: InboxItemRecord) {
+        val arr = JSONArray()
+        item.tags.forEach { arr.put(it) }
+        val cv = ContentValues().apply {
+            put("id", item.id)
+            put("kind", item.kind)
+            put("title", item.title)
+            put("body", item.body)
+            put("rel_path", item.relPath)
+            put("local_path", item.localPath)
+            put("sha256", item.sha256)
+            put("mime_type", item.mimeType)
+            put("size_bytes", item.sizeBytes)
+            put("source_device_id", item.sourceDeviceId)
+            put("source_device_name", item.sourceDeviceName)
+            put("source_app", item.sourceApp)
+            put("transfer_id", item.transferId)
+            put("tags_json", arr.toString())
+            put("pinned", if (item.pinned) 1 else 0)
+            put("archived", if (item.archived) 1 else 0)
+            put("deleted_at", item.deletedAt)
+            put("created_at", item.createdAt)
+            put("updated_at", item.updatedAt)
+        }
+        writableDatabase.insertWithOnConflict("inbox_items", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun loadInboxItems(limit: Int = 300): List<InboxItemRecord> {
+        val out = mutableListOf<InboxItemRecord>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, kind, title, body, rel_path, local_path, sha256, mime_type, size_bytes,
+                   source_device_id, source_device_name, source_app, transfer_id, tags_json,
+                   pinned, archived, deleted_at, created_at, updated_at
+            FROM inbox_items ORDER BY pinned DESC, updated_at DESC LIMIT ?
+            """.trimIndent(),
+            arrayOf(limit.toString()),
+        ).use { c ->
+            while (c.moveToNext()) out.add(readInboxRow(c))
+        }
+        return out
+    }
+
+    fun setInboxPinned(id: String, pinned: Boolean) {
+        val cv = ContentValues().apply {
+            put("pinned", if (pinned) 1 else 0)
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.update("inbox_items", cv, "id = ?", arrayOf(id))
+    }
+
+    fun setInboxArchived(id: String, archived: Boolean) {
+        val cv = ContentValues().apply {
+            put("archived", if (archived) 1 else 0)
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.update("inbox_items", cv, "id = ?", arrayOf(id))
+    }
+
+    fun updateInboxTags(id: String, tags: List<String>) {
+        val arr = JSONArray()
+        tags.forEach { arr.put(it) }
+        val cv = ContentValues().apply {
+            put("tags_json", arr.toString())
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.update("inbox_items", cv, "id = ?", arrayOf(id))
+    }
+
+    fun softDeleteInboxItem(id: String) {
+        val now = System.currentTimeMillis()
+        val cv = ContentValues().apply {
+            put("deleted_at", now)
+            put("pinned", 0)
+            put("updated_at", now)
+        }
+        writableDatabase.update("inbox_items", cv, "id = ?", arrayOf(id))
+    }
+
+    fun restoreInboxItem(id: String) {
+        val cv = ContentValues().apply {
+            put("deleted_at", 0L)
+            put("archived", 0)
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.update("inbox_items", cv, "id = ?", arrayOf(id))
+    }
+
+    fun emptyInboxTrash() {
+        writableDatabase.delete("inbox_items", "deleted_at > 0", null)
+    }
+
+    fun purgeExpiredTrash(cutoffMs: Long) {
+        writableDatabase.delete("inbox_items", "deleted_at > 0 AND deleted_at < ?", arrayOf(cutoffMs.toString()))
+    }
+
+    private fun readInboxRow(c: android.database.Cursor): InboxItemRecord {
+        val tags = mutableListOf<String>()
+        val arr = runCatching { JSONArray(c.getString(13)) }.getOrNull()
+        if (arr != null) {
+            for (i in 0 until arr.length()) tags.add(arr.getString(i))
+        }
+        return InboxItemRecord(
+            id = c.getString(0),
+            kind = c.getString(1),
+            title = c.getString(2),
+            body = c.getString(3),
+            relPath = c.getString(4),
+            localPath = c.getString(5),
+            sha256 = c.getString(6),
+            mimeType = c.getString(7),
+            sizeBytes = c.getLong(8),
+            sourceDeviceId = c.getString(9),
+            sourceDeviceName = c.getString(10),
+            sourceApp = c.getString(11),
+            transferId = c.getString(12),
+            tags = tags,
+            pinned = c.getInt(14) != 0,
+            archived = c.getInt(15) != 0,
+            deletedAt = c.getLong(16),
+            createdAt = c.getLong(17),
+            updatedAt = c.getLong(18),
+        )
     }
 }

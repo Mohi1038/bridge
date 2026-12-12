@@ -95,3 +95,25 @@ data class AuditLogRecord(
     val severity: String,
     val createdAt: Long,
 )
+
+data class InboxItemRecord(
+    val id: String,
+    val kind: String,
+    val title: String,
+    val body: String = "",
+    val relPath: String = "",
+    val localPath: String = "",
+    val sha256: String = "",
+    val mimeType: String = "",
+    val sizeBytes: Long = 0L,
+    val sourceDeviceId: String = "",
+    val sourceDeviceName: String = "",
+    val sourceApp: String = "",
+    val transferId: String = "",
+    val tags: List<String> = emptyList(),
+    val pinned: Boolean = false,
+    val archived: Boolean = false,
+    val deletedAt: Long = 0L,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+)
