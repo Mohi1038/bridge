@@ -50,6 +50,14 @@ class BridgeRepository(private val context: Context) {
     private val _handoffs = MutableStateFlow<List<HandoffPackageRecord>>(emptyList())
     val handoffs: StateFlow<List<HandoffPackageRecord>> = _handoffs.asStateFlow()
 
+    private val _automationRules = MutableStateFlow<List<AutomationRuleRecord>>(emptyList())
+    val automationRules: StateFlow<List<AutomationRuleRecord>> = _automationRules.asStateFlow()
+
+    private val _automationRuns = MutableStateFlow<List<AutomationRunRecord>>(emptyList())
+    val automationRuns: StateFlow<List<AutomationRunRecord>> = _automationRuns.asStateFlow()
+
+    private val seenAutomationKeys = HashSet<String>()
+
     val stagingDir: File = File(context.filesDir, "bridge_staging").apply { mkdirs() }
 
     init {
@@ -62,6 +70,9 @@ class BridgeRepository(private val context: Context) {
             _auditLogs.value = dbHelper.loadAuditLogs()
             _inboxItems.value = dbHelper.loadInboxItems()
             _handoffs.value = dbHelper.loadHandoffs()
+            seedDefaultAutomationTemplatesLocked()
+            _automationRules.value = dbHelper.loadAutomationRules()
+            _automationRuns.value = dbHelper.loadAutomationRuns()
         }
     }
 
@@ -288,6 +299,14 @@ class BridgeRepository(private val context: Context) {
             dbHelper.upsertInboxItem(merged)
             _inboxItems.value = dbHelper.loadInboxItems()
         }
+        evaluateAutomations(
+            triggerType = "inbox_added",
+            targetId = item.id,
+            deviceId = item.sourceDeviceId,
+            kind = item.kind,
+            searchText = "${item.title}\n${item.relPath}\n${item.body}",
+            targetRef = item.localPath.ifBlank { item.body },
+        )
     }
 
     fun toggleInboxPin(id: String, pinned: Boolean) {
@@ -358,6 +377,14 @@ class BridgeRepository(private val context: Context) {
         )
         upsertHandoff(normalized)
         recordAuditLog("handoff_received", normalized.sourceDeviceId, "Received handoff \"${normalized.title}\"", "info")
+        evaluateAutomations(
+            triggerType = "handoff_received",
+            targetId = normalized.id,
+            deviceId = normalized.sourceDeviceId,
+            kind = normalized.contentType,
+            searchText = "${normalized.title}\n${normalized.url}\n${normalized.selectedText}\n${normalized.note}",
+            targetRef = normalized.url.ifBlank { normalized.fileRef },
+        )
         return normalized
     }
 
@@ -683,5 +710,202 @@ class BridgeRepository(private val context: Context) {
         val low = text.lowercase()
         if ("invoice" in low || "receipt" in low || "payment" in low) tags.add("finance")
         return LocalEntities(emails, phones, dates, tags.toList())
+    }
+
+    private fun seedDefaultAutomationTemplatesLocked() {
+        if (dbHelper.loadAutomationRules().isNotEmpty()) return
+        val now = System.currentTimeMillis()
+        listOf(
+            AutomationRuleRecord(
+                id = "tpl-tag-pdf",
+                name = "Tag incoming PDFs as #document",
+                description = "Labels received PDF files in Bridge Inbox.",
+                enabled = false,
+                triggerType = "inbox_added",
+                condKind = "document",
+                condContains = ".pdf",
+                actionType = "add_tag",
+                actionParam = "document",
+                createdAt = now,
+                updatedAt = now,
+            ),
+            AutomationRuleRecord(
+                id = "tpl-pin-links",
+                name = "Tag & pin incoming links",
+                description = "Labels received web links as #reading.",
+                enabled = false,
+                triggerType = "inbox_added",
+                condKind = "url",
+                actionType = "add_tag",
+                actionParam = "reading",
+                createdAt = now,
+                updatedAt = now,
+            ),
+            AutomationRuleRecord(
+                id = "tpl-save-handoffs",
+                name = "Auto-save incoming Handoffs to Inbox",
+                description = "Saves Handoff links and notes into Bridge Inbox automatically.",
+                enabled = false,
+                triggerType = "handoff_received",
+                actionType = "save_to_inbox",
+                createdAt = now,
+                updatedAt = now,
+            ),
+        ).forEach { dbHelper.upsertAutomationRule(it) }
+    }
+
+    fun saveAutomationRule(rule: AutomationRuleRecord) {
+        val allowedTriggers = setOf("inbox_added", "handoff_received", "clipboard_received")
+        val allowedActions = setOf("add_tag", "pin_inbox", "save_to_inbox")
+        require(rule.name.isNotBlank()) { "Rule name required" }
+        require(rule.triggerType in allowedTriggers) { "Unsupported trigger" }
+        require(rule.actionType in allowedActions) { "Disallowed action" }
+        synchronized(lock) {
+            val saved = rule.copy(
+                id = rule.id.ifBlank { java.util.UUID.randomUUID().toString() },
+                updatedAt = System.currentTimeMillis(),
+            )
+            dbHelper.upsertAutomationRule(saved)
+            _automationRules.value = dbHelper.loadAutomationRules()
+        }
+    }
+
+    fun toggleAutomationRule(id: String, enabled: Boolean) {
+        synchronized(lock) {
+            dbHelper.toggleAutomationRule(id, enabled)
+            _automationRules.value = dbHelper.loadAutomationRules()
+        }
+    }
+
+    fun deleteAutomationRule(id: String) {
+        synchronized(lock) {
+            dbHelper.deleteAutomationRule(id)
+            _automationRules.value = dbHelper.loadAutomationRules()
+        }
+    }
+
+    fun respondAutomationRun(runId: String, approve: Boolean) {
+        synchronized(lock) {
+            val run = _automationRuns.value.firstOrNull { it.id == runId } ?: return
+            if (!approve) {
+                dbHelper.updateAutomationRunStatus(runId, "rejected", "Rejected by user")
+            } else {
+                val ok = executeAutomationActionLocked(run.actionType, run.actionParam, run.triggerType, run.targetId)
+                dbHelper.updateAutomationRunStatus(
+                    runId,
+                    if (ok) "success" else "failed",
+                    if (ok) "Approved & executed ${run.actionType}" else "Target unavailable",
+                )
+            }
+            _automationRuns.value = dbHelper.loadAutomationRuns()
+        }
+    }
+
+    private fun evaluateAutomations(
+        triggerType: String,
+        targetId: String,
+        deviceId: String,
+        kind: String,
+        searchText: String,
+        targetRef: String,
+    ) {
+        val lowText = searchText.lowercase()
+        val matchingRules = _automationRules.value.filter { rule ->
+            rule.enabled &&
+                rule.triggerType == triggerType &&
+                (rule.condDeviceId.isBlank() || rule.condDeviceId == deviceId) &&
+                (rule.condKind.isBlank() || rule.condKind.equals(kind, ignoreCase = true)) &&
+                (rule.condContains.isBlank() || rule.condContains.lowercase() in lowText)
+        }
+        if (matchingRules.isEmpty()) return
+
+        synchronized(lock) {
+            matchingRules.forEach { rule ->
+                val seenKey = "${rule.id}:$targetId"
+                if (seenKey in seenAutomationKeys) return@forEach
+                if (seenAutomationKeys.size > 500) seenAutomationKeys.clear()
+                seenAutomationKeys.add(seenKey)
+
+                val runId = java.util.UUID.randomUUID().toString()
+                if (rule.requireConfirm) {
+                    dbHelper.recordAutomationRun(
+                        AutomationRunRecord(
+                            id = runId,
+                            ruleId = rule.id,
+                            ruleName = rule.name,
+                            triggerType = triggerType,
+                            targetId = targetId,
+                            targetRef = targetRef,
+                            actionType = rule.actionType,
+                            actionParam = rule.actionParam,
+                            status = "pending_confirm",
+                            summary = "Awaiting confirmation for ${rule.actionType}",
+                        )
+                    )
+                } else {
+                    val ok = executeAutomationActionLocked(rule.actionType, rule.actionParam, triggerType, targetId)
+                    dbHelper.recordAutomationRun(
+                        AutomationRunRecord(
+                            id = runId,
+                            ruleId = rule.id,
+                            ruleName = rule.name,
+                            triggerType = triggerType,
+                            targetId = targetId,
+                            targetRef = targetRef,
+                            actionType = rule.actionType,
+                            actionParam = rule.actionParam,
+                            status = if (ok) "success" else "failed",
+                            summary = if (ok) "Executed ${rule.actionType}" else "Target unavailable",
+                        )
+                    )
+                }
+            }
+            _automationRuns.value = dbHelper.loadAutomationRuns()
+        }
+    }
+
+    private fun executeAutomationActionLocked(actionType: String, actionParam: String, triggerType: String, targetId: String): Boolean {
+        return when (actionType) {
+            "add_tag" -> {
+                val it = _inboxItems.value.firstOrNull { it.id == targetId } ?: return false
+                val tag = actionParam.trim().lowercase().removePrefix("#")
+                if (tag.isBlank()) return false
+                dbHelper.updateInboxTags(it.id, (it.tags + tag).distinct())
+                _inboxItems.value = dbHelper.loadInboxItems()
+                true
+            }
+            "pin_inbox" -> {
+                dbHelper.setInboxPinned(targetId, true)
+                _inboxItems.value = dbHelper.loadInboxItems()
+                true
+            }
+            "save_to_inbox" -> {
+                if (triggerType == "handoff_received") {
+                    val h = _handoffs.value.firstOrNull { it.id == targetId } ?: return false
+                    val body = listOf(h.url, h.selectedText, h.note).filter { it.isNotBlank() }.joinToString("\n\n")
+                    val now = System.currentTimeMillis()
+                    dbHelper.upsertInboxItem(
+                        InboxItemRecord(
+                            id = java.util.UUID.randomUUID().toString(),
+                            kind = if (h.url.isNotBlank() && h.note.isBlank()) "url" else "note",
+                            title = h.title,
+                            body = body,
+                            sha256 = BridgeIdentity.sha256Hex("${h.title}\n$body".toByteArray(Charsets.UTF_8)),
+                            sourceDeviceId = h.sourceDeviceId,
+                            sourceDeviceName = h.sourceDeviceName,
+                            sourceApp = "Handoff",
+                            tags = h.tags,
+                            createdAt = now,
+                            updatedAt = now,
+                        )
+                    )
+                    _inboxItems.value = dbHelper.loadInboxItems()
+                    true
+                } else {
+                    false
+                }
+            }
+            else -> false
+        }
     }
 }

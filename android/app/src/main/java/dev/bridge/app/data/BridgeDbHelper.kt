@@ -12,7 +12,7 @@ import org.json.JSONArray
 class BridgeDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
     companion object {
         private const val DB_NAME = "bridge_android.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -77,6 +77,7 @@ class BridgeDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);")
         createInboxTable(db)
         createHandoffsTable(db)
+        createAutomationsTables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -86,6 +87,49 @@ class BridgeDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         if (oldVersion < 3) {
             createHandoffsTable(db)
         }
+        if (oldVersion < 4) {
+            createAutomationsTables(db)
+        }
+    }
+
+    private fun createAutomationsTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS automation_rules (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 0,
+                require_confirm INTEGER NOT NULL DEFAULT 0,
+                trigger_type TEXT NOT NULL,
+                cond_device_id TEXT NOT NULL DEFAULT '',
+                cond_kind TEXT NOT NULL DEFAULT '',
+                cond_contains TEXT NOT NULL DEFAULT '',
+                action_type TEXT NOT NULL,
+                action_param TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS automation_runs (
+                id TEXT PRIMARY KEY,
+                rule_id TEXT NOT NULL,
+                rule_name TEXT NOT NULL,
+                trigger_type TEXT NOT NULL,
+                target_id TEXT NOT NULL DEFAULT '',
+                target_ref TEXT NOT NULL DEFAULT '',
+                action_type TEXT NOT NULL,
+                action_param TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            );
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_auto_runs_created ON automation_runs(created_at DESC);")
     }
 
     private fun createHandoffsTable(db: SQLiteDatabase) {
@@ -507,5 +551,118 @@ class BridgeDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             put("updated_at", System.currentTimeMillis())
         }
         writableDatabase.update("handoffs", cv, "id = ?", arrayOf(id))
+    }
+
+    fun upsertAutomationRule(r: AutomationRuleRecord) {
+        val cv = ContentValues().apply {
+            put("id", r.id)
+            put("name", r.name)
+            put("description", r.description)
+            put("enabled", if (r.enabled) 1 else 0)
+            put("require_confirm", if (r.requireConfirm) 1 else 0)
+            put("trigger_type", r.triggerType)
+            put("cond_device_id", r.condDeviceId)
+            put("cond_kind", r.condKind)
+            put("cond_contains", r.condContains)
+            put("action_type", r.actionType)
+            put("action_param", r.actionParam)
+            put("created_at", r.createdAt)
+            put("updated_at", r.updatedAt)
+        }
+        writableDatabase.insertWithOnConflict("automation_rules", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun loadAutomationRules(): List<AutomationRuleRecord> {
+        val out = mutableListOf<AutomationRuleRecord>()
+        readableDatabase.rawQuery(
+            "SELECT id, name, description, enabled, require_confirm, trigger_type, cond_device_id, cond_kind, cond_contains, action_type, action_param, created_at, updated_at FROM automation_rules ORDER BY created_at ASC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    AutomationRuleRecord(
+                        id = c.getString(0),
+                        name = c.getString(1),
+                        description = c.getString(2),
+                        enabled = c.getInt(3) != 0,
+                        requireConfirm = c.getInt(4) != 0,
+                        triggerType = c.getString(5),
+                        condDeviceId = c.getString(6),
+                        condKind = c.getString(7),
+                        condContains = c.getString(8),
+                        actionType = c.getString(9),
+                        actionParam = c.getString(10),
+                        createdAt = c.getLong(11),
+                        updatedAt = c.getLong(12),
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun toggleAutomationRule(id: String, enabled: Boolean) {
+        val cv = ContentValues().apply {
+            put("enabled", if (enabled) 1 else 0)
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.update("automation_rules", cv, "id = ?", arrayOf(id))
+    }
+
+    fun deleteAutomationRule(id: String) {
+        writableDatabase.delete("automation_rules", "id = ?", arrayOf(id))
+    }
+
+    fun recordAutomationRun(run: AutomationRunRecord) {
+        val cv = ContentValues().apply {
+            put("id", run.id)
+            put("rule_id", run.ruleId)
+            put("rule_name", run.ruleName)
+            put("trigger_type", run.triggerType)
+            put("target_id", run.targetId)
+            put("target_ref", run.targetRef)
+            put("action_type", run.actionType)
+            put("action_param", run.actionParam)
+            put("status", run.status)
+            put("summary", run.summary)
+            put("created_at", run.createdAt)
+        }
+        writableDatabase.insertWithOnConflict("automation_runs", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        writableDatabase.execSQL("DELETE FROM automation_runs WHERE id NOT IN (SELECT id FROM automation_runs ORDER BY created_at DESC LIMIT 200)")
+    }
+
+    fun updateAutomationRunStatus(id: String, status: String, summary: String) {
+        val cv = ContentValues().apply {
+            put("status", status)
+            put("summary", summary)
+        }
+        writableDatabase.update("automation_runs", cv, "id = ?", arrayOf(id))
+    }
+
+    fun loadAutomationRuns(limit: Int = 50): List<AutomationRunRecord> {
+        val out = mutableListOf<AutomationRunRecord>()
+        readableDatabase.rawQuery(
+            "SELECT id, rule_id, rule_name, trigger_type, target_id, target_ref, action_type, action_param, status, summary, created_at FROM automation_runs ORDER BY created_at DESC LIMIT ?",
+            arrayOf(limit.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    AutomationRunRecord(
+                        id = c.getString(0),
+                        ruleId = c.getString(1),
+                        ruleName = c.getString(2),
+                        triggerType = c.getString(3),
+                        targetId = c.getString(4),
+                        targetRef = c.getString(5),
+                        actionType = c.getString(6),
+                        actionParam = c.getString(7),
+                        status = c.getString(8),
+                        summary = c.getString(9),
+                        createdAt = c.getLong(10),
+                    )
+                )
+            }
+        }
+        return out
     }
 }

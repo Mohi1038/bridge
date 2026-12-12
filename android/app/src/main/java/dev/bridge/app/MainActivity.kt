@@ -234,6 +234,8 @@ private fun BridgeAppScreen(
     val pendingPairs by repo.pendingPairs.collectAsState()
     val inboxItems by repo.inboxItems.collectAsState()
     val handoffs by repo.handoffs.collectAsState()
+    val automationRules by repo.automationRules.collectAsState()
+    val automationRuns by repo.automationRuns.collectAsState()
     val auditLogs by repo.auditLogs.collectAsState()
     val settings by repo.settings.collectAsState()
     val clipboardPaused by repo.clipboardPaused.collectAsState()
@@ -581,6 +583,12 @@ private fun BridgeAppScreen(
             settings = settings,
             identity = identity,
             auditLogs = auditLogs,
+            automationRules = automationRules,
+            automationRuns = automationRuns,
+            onToggleRule = { id, en -> repo.toggleAutomationRule(id, en) },
+            onDeleteRule = { id -> repo.deleteAutomationRule(id) },
+            onSaveRule = { r -> repo.saveAutomationRule(r) },
+            onRespondRun = { id, ok -> repo.respondAutomationRun(id, ok) },
             onDismiss = { showSettingsDialog = false },
             onSave = { repo.updateSettings(it) },
         )
@@ -1681,6 +1689,12 @@ private fun SettingsModal(
     settings: AppSettings,
     identity: BridgeIdentity,
     auditLogs: List<AuditLogRecord>,
+    automationRules: List<AutomationRuleRecord>,
+    automationRuns: List<AutomationRunRecord>,
+    onToggleRule: (String, Boolean) -> Unit,
+    onDeleteRule: (String) -> Unit,
+    onSaveRule: (AutomationRuleRecord) -> Unit,
+    onRespondRun: (String, Boolean) -> Unit,
     onDismiss: () -> Unit,
     onSave: (AppSettings) -> Unit,
 ) {
@@ -1696,21 +1710,17 @@ private fun SettingsModal(
         onDismissRequest = onDismiss,
         containerColor = BridgeColors.Surface,
         title = {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Settings", color = BridgeColors.TextPrimary, fontSize = 16.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(
-                        onClick = { tab = 0 },
-                        shape = RoundedCornerShape(6.dp),
-                        border = BorderStroke(1.dp, if (tab == 0) BridgeColors.TextPrimary else BridgeColors.Border),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    ) { Text("General", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
-                    OutlinedButton(
-                        onClick = { tab = 1 },
-                        shape = RoundedCornerShape(6.dp),
-                        border = BorderStroke(1.dp, if (tab == 1) BridgeColors.TextPrimary else BridgeColors.Border),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    ) { Text("Audit Log", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0 to "General", 1 to "Automate", 2 to "Audit Log").forEach { (idx, label) ->
+                        OutlinedButton(
+                            onClick = { tab = idx },
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, if (tab == idx) BridgeColors.TextPrimary else BridgeColors.Border),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) { Text(label, fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
+                    }
                 }
             }
         },
@@ -1748,6 +1758,52 @@ private fun SettingsModal(
                         }
                     }
                     Text("ECDSA P-256 Fingerprint:\n${identity.shortFingerprint()}", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = BridgeColors.TextSecondary)
+                }
+            } else if (tab == 1) {
+                var rName by remember { mutableStateOf("") }
+                var rParam by remember { mutableStateOf("") }
+                Column(
+                    modifier = Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    automationRuns.filter { it.status == "pending_confirm" }.forEach { run ->
+                        Surface(color = BridgeColors.Elevated, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, BridgeColors.Warning.copy(alpha = 0.6f)), modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Confirm: ${run.ruleName}", fontSize = 11.sp, color = BridgeColors.Warning)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(onClick = { onRespondRun(run.id, true) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                                        Text("Approve", fontSize = 10.sp, color = BridgeColors.TextPrimary)
+                                    }
+                                    OutlinedButton(onClick = { onRespondRun(run.id, false) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                                        Text("Reject", fontSize = 10.sp, color = BridgeColors.Danger)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    automationRules.forEach { r ->
+                        Surface(color = BridgeColors.Background, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, BridgeColors.Border), modifier = Modifier.fillMaxWidth()) {
+                            Row(modifier = Modifier.padding(8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(r.name, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = BridgeColors.TextPrimary)
+                                    Text("${r.triggerType} -> ${r.actionType}", fontSize = 10.sp, color = BridgeColors.TextSecondary)
+                                }
+                                Switch(checked = r.enabled, onCheckedChange = { onToggleRule(r.id, it) })
+                            }
+                        }
+                    }
+                    OutlinedTextField(value = rName, onValueChange = { rName = it }, label = { Text("New Auto-Tag Rule Name") }, singleLine = true)
+                    OutlinedTextField(value = rParam, onValueChange = { rParam = it }, label = { Text("Tag to apply on Inbox arrival") }, singleLine = true)
+                    OutlinedButton(
+                        onClick = {
+                            if (rName.isNotBlank() && rParam.isNotBlank()) {
+                                onSaveRule(AutomationRuleRecord(id = "", name = rName.trim(), enabled = true, triggerType = "inbox_added", actionType = "add_tag", actionParam = rParam.trim()))
+                                rName = ""
+                                rParam = ""
+                            }
+                        },
+                        border = BorderStroke(1.dp, BridgeColors.Border),
+                    ) { Text("Add Rule", fontSize = 11.sp, color = BridgeColors.TextPrimary) }
                 }
             } else {
                 Column(

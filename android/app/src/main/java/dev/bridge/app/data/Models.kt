@@ -145,3 +145,33 @@ data class UniversalSearchHit(
     val targetRef: String = "",
     val createdAt: Long = 0L,
 )
+
+data class AutomationRuleRecord(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val enabled: Boolean = false,
+    val requireConfirm: Boolean = false,
+    val triggerType: String, // "inbox_added" | "handoff_received" | "clipboard_received"
+    val condDeviceId: String = "",
+    val condKind: String = "",
+    val condContains: String = "",
+    val actionType: String,  // "add_tag" | "pin_inbox" | "save_to_inbox"
+    val actionParam: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+data class AutomationRunRecord(
+    val id: String,
+    val ruleId: String,
+    val ruleName: String,
+    val triggerType: String,
+    val targetId: String = "",
+    val targetRef: String = "",
+    val actionType: String,
+    val actionParam: String = "",
+    val status: String, // "success" | "pending_confirm" | "rejected" | "failed"
+    val summary: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+)
