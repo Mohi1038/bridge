@@ -22,4 +22,5 @@ type (
 	PendingSession   = pairing.PendingSession
 	QRPayload        = pairing.QRPayload
 	Event            = server.Event
+	AuditLogEntry    = storage.AuditLogEntry
 )

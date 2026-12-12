@@ -63,7 +63,7 @@ type Node struct {
 	stagingDir   string
 	emitEvent    func(Event)
 	activeCancel map[string]context.CancelFunc
-	approvalWait map[string]chan bool
+	lastEmit     map[string]time.Time
 	peerClients  map[string]*http.Client
 	wsConns      map[string]*websocket.Conn
 }
@@ -89,7 +89,7 @@ func NewNode(
 		stagingDir:   stagingDir,
 		emitEvent:    emitEvent,
 		activeCancel: make(map[string]context.CancelFunc),
-		approvalWait: make(map[string]chan bool),
+		lastEmit:     make(map[string]time.Time),
 		peerClients:  make(map[string]*http.Client),
 		wsConns:      make(map[string]*websocket.Conn),
 	}
@@ -173,6 +173,17 @@ func (n *Node) Stop(ctx context.Context) error {
 		return srv.Shutdown(ctx)
 	}
 	return nil
+}
+
+// RestartListener shuts down only the HTTPS listener and binds listenAddr on a new port.
+func (n *Node) RestartListener(ctx context.Context, listenAddr string) error {
+	n.mu.RLock()
+	srv := n.httpServer
+	n.mu.RUnlock()
+	if srv != nil {
+		_ = srv.Shutdown(ctx)
+	}
+	return n.Start(listenAddr)
 }
 
 // InvalidatePeerClient removes cached HTTP clients for a peer (e.g. upon revocation).
@@ -283,8 +294,10 @@ func (n *Node) handlePairRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if resp.AutoApproved {
+		_ = n.store.RecordAuditLog("pair_approved", sess.Peer.DeviceID, "Paired via QR/PIN with "+sess.Peer.Name, "info")
 		n.emit(Event{Type: "device:paired", Payload: sess.Peer})
 	} else {
+		_ = n.store.RecordAuditLog("pair_pending", sess.Peer.DeviceID, "Pending SAS verification for "+sess.Peer.Name, "info")
 		n.emit(Event{Type: "pair:pending", Payload: sess})
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -519,8 +532,10 @@ func (n *Node) handlePutChunk(w http.ResponseWriter, r *http.Request, peer stora
 		return
 	}
 
-	if updated, err := n.store.GetTransfer(tr.ID); err == nil && updated != nil {
-		n.emit(Event{Type: "transfer:updated", Payload: updated})
+	if receivedCount == item.TotalChunks || n.shouldEmitProgress(tr.ID) {
+		if updated, err := n.store.GetTransfer(tr.ID); err == nil && updated != nil {
+			n.emit(Event{Type: "transfer:updated", Payload: updated})
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -673,6 +688,7 @@ func (n *Node) RespondIncomingTransfer(transferID string, accept bool, policy st
 	}
 	if !accept {
 		_ = n.store.UpdateTransferStatus(transferID, storage.StatusRejected, -1, "rejected by user")
+		_ = n.store.RecordAuditLog("transfer_rejected", tr.PeerDeviceID, "Rejected incoming transfer from "+tr.PeerName, "warning")
 		_ = os.RemoveAll(filepath.Join(n.stagingDir, transferID))
 		updated, _ := n.store.GetTransfer(transferID)
 		if updated != nil {
@@ -680,6 +696,11 @@ func (n *Node) RespondIncomingTransfer(transferID string, accept bool, policy st
 		}
 		return updated, nil
 	}
+
+	if policy != "" {
+		_ = n.store.UpdateTransferConflictPolicy(transferID, policy)
+	}
+	_ = n.store.RecordAuditLog("transfer_accepted", tr.PeerDeviceID, "Accepted incoming transfer from "+tr.PeerName, "info")
 
 	if tr.Kind == "text" || tr.Kind == "url" {
 		for _, it := range tr.Items {
@@ -1088,14 +1109,16 @@ func (n *Node) runOutboundTransfer(parentCtx context.Context, transferID string,
 
 			_, _, _ = n.store.MarkChunkReceived(tr.ID, item.ItemIndex, chunkIdx, int64(len(chunkData)))
 			sessionBytes += int64(len(chunkData))
-			elapsed := time.Since(startTime).Seconds()
-			speed := int64(0)
-			if elapsed > 0.05 {
-				speed = int64(float64(sessionBytes) / elapsed)
-			}
-			if updated, err := n.store.GetTransfer(tr.ID); err == nil && updated != nil {
-				updated.SpeedBytesPerSec = speed
-				n.emit(Event{Type: "transfer:updated", Payload: updated})
+			if chunkIdx == item.TotalChunks-1 || n.shouldEmitProgress(tr.ID) {
+				elapsed := time.Since(startTime).Seconds()
+				speed := int64(0)
+				if elapsed > 0.05 {
+					speed = int64(float64(sessionBytes) / elapsed)
+				}
+				if updated, err := n.store.GetTransfer(tr.ID); err == nil && updated != nil {
+					updated.SpeedBytesPerSec = speed
+					n.emit(Event{Type: "transfer:updated", Payload: updated})
+				}
 			}
 		}
 	}
@@ -1256,6 +1279,17 @@ func (n *Node) callCommit(ctx context.Context, client *http.Client, addr, transf
 		return fmt.Errorf("commit failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
 	return nil
+}
+
+func (n *Node) shouldEmitProgress(transferID string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	now := time.Now()
+	if prev, ok := n.lastEmit[transferID]; ok && now.Sub(prev) < 120*time.Millisecond {
+		return false
+	}
+	n.lastEmit[transferID] = now
+	return true
 }
 
 func (n *Node) emit(ev Event) {

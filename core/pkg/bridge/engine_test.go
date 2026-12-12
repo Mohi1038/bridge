@@ -203,3 +203,222 @@ func TestEndToEndPairTransferInterruptResumeAndRevoke(t *testing.T) {
 		t.Fatalf("expected SendText to fail after device revocation")
 	}
 }
+
+func TestEngineBroadcastClipboardAuditAndPendingApproval(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	rxDownloads := filepath.Join(t.TempDir(), "rx-downloads")
+	tx, err := NewEngine(Config{
+		DataDir:     filepath.Join(t.TempDir(), "tx-data"),
+		DownloadDir: filepath.Join(t.TempDir(), "tx-downloads"),
+		DeviceName:  "SenderMac",
+		OSName:      "darwin",
+		ListenAddr:  "127.0.0.1:0",
+		DisableMDNS: true,
+		ChunkSize:   64 * 1024,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Stop(ctx)
+
+	rx, err := NewEngine(Config{
+		DataDir:     filepath.Join(t.TempDir(), "rx-data"),
+		DownloadDir: rxDownloads,
+		DeviceName:  "ReceiverPhone",
+		OSName:      "android",
+		ListenAddr:  "127.0.0.1:0",
+		DisableMDNS: true,
+		ChunkSize:   64 * 1024,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rx.Stop(ctx)
+
+	if err := tx.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := rx.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	qr, err := rx.GenerateQR()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.PairByQR(ctx, qr.URI); err != nil {
+		t.Fatal(err)
+	}
+
+	// Set loopback address and enable clipboard sync, but keep AutoAccept=false on rx.
+	txCfg := tx.GetSettings()
+	txCfg.ClipboardSync = true
+	if err := tx.UpdateSettings(txCfg); err != nil {
+		t.Fatal(err)
+	}
+	rxCfg := rx.GetSettings()
+	rxCfg.ClipboardSync = true
+	rxCfg.AutoAcceptTrusted = false
+	if err := rx.UpdateSettings(rxCfg); err != nil {
+		t.Fatal(err)
+	}
+
+	txPeers, _ := tx.ListTrustedDevices(false)
+	txPeers[0].LastIP = "127.0.0.1"
+	txPeers[0].Port = rx.Identity().Port
+	txPeers[0].AllowClipboard = true
+	if err := tx.UpdateTrustedDevice(txPeers[0]); err != nil {
+		t.Fatal(err)
+	}
+	rxPeers, _ := rx.ListTrustedDevices(false)
+	rxPeers[0].LastIP = "127.0.0.1"
+	rxPeers[0].Port = tx.Identity().Port
+	rxPeers[0].AllowClipboard = true
+	rxPeers[0].AutoAccept = false
+	if err := rx.UpdateTrustedDevice(rxPeers[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	// Send file while rx AutoAccept is false -> rx stays pending_approval until user approves.
+	srcFile := filepath.Join(t.TempDir(), "gated.txt")
+	if err := os.WriteFile(srcFile, bytes.Repeat([]byte("bridge-approval-gate\n"), 200), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := tx.SendFiles(ctx, rx.Identity().DeviceID, []string{srcFile})
+	if err != nil {
+		t.Fatalf("SendFiles: %v", err)
+	}
+
+	// Wait for rx to create pending_approval record.
+	var rxTr *storage.TransferRecord
+	waitDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		rxTr, err = rx.GetTransfer(tr.ID)
+		if err == nil && rxTr != nil && rxTr.Status == storage.StatusPendingApproval {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if rxTr == nil || rxTr.Status != storage.StatusPendingApproval {
+		t.Fatalf("expected receiver transfer to wait in pending_approval, got %+v err=%v", rxTr, err)
+	}
+
+	// Approve transfer on receiver and confirm completion.
+	if _, err := rx.RespondIncomingTransfer(tr.ID, true, storage.ConflictRename); err != nil {
+		t.Fatalf("RespondIncomingTransfer: %v", err)
+	}
+	doneDeadline := time.Now().Add(8 * time.Second)
+	var finalTx *storage.TransferRecord
+	for time.Now().Before(doneDeadline) {
+		finalTx, _ = tx.GetTransfer(tr.ID)
+		if finalTx != nil && finalTx.Status == storage.StatusCompleted {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if finalTx == nil || finalTx.Status != storage.StatusCompleted {
+		t.Fatalf("expected gated transfer to complete after approval, got %+v", finalTx)
+	}
+
+	// BroadcastClipboard delivers safe content and skips excluded apps / sensitive secrets.
+	sent, skipReason, err := tx.BroadcastClipboard(ctx, "hello from automated watcher", "Notes")
+	if err != nil || skipReason != "" || len(sent) != 1 {
+		t.Fatalf("unexpected BroadcastClipboard result: sent=%d reason=%q err=%v", len(sent), skipReason, err)
+	}
+	rxClip, err := rx.ListClipboardHistory(10)
+	if err != nil || len(rxClip) != 1 || rxClip[0].Content != "hello from automated watcher" {
+		t.Fatalf("receiver did not record broadcasted clipboard: %+v err=%v", rxClip, err)
+	}
+	_, excludedReason, _ := tx.BroadcastClipboard(ctx, "regular text in password manager", "1Password")
+	if excludedReason == "" {
+		t.Fatalf("expected clipboard from excluded app to be skipped")
+	}
+
+	logs, err := rx.ListAuditLogs(20)
+	if err != nil || len(logs) == 0 {
+		t.Fatalf("expected audit logs on receiver, got len=%d err=%v", len(logs), err)
+	}
+}
+
+func TestEngineRestartRecoveryAndPortRebind(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	dataDir := filepath.Join(t.TempDir(), "engine-data")
+	dlDir := filepath.Join(t.TempDir(), "engine-downloads")
+
+	eng1, err := NewEngine(Config{
+		DataDir:     dataDir,
+		DownloadDir: dlDir,
+		DeviceName:  "RestartNode",
+		OSName:      "darwin",
+		ListenAddr:  "127.0.0.1:0",
+		DisableMDNS: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng1.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify dynamic port rebind works when Port changes in UpdateSettings.
+	cfg := eng1.GetSettings()
+	oldPort := eng1.Identity().Port
+	cfg.Port = oldPort + 1
+	if cfg.Port > 65000 {
+		cfg.Port = 53399
+	}
+	if err := eng1.UpdateSettings(cfg); err != nil {
+		t.Fatalf("UpdateSettings dynamic port rebind: %v", err)
+	}
+	if eng1.Identity().Port != cfg.Port {
+		t.Fatalf("expected rebound port %d, got %d (old=%d)", cfg.Port, eng1.Identity().Port, oldPort)
+	}
+
+	// Simulate an interrupted transfer persisted before process exit.
+	if err := eng1.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	store, err := storage.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateTransfer(storage.TransferRecord{
+		ID:             "restart-tr-1",
+		Direction:      "send",
+		Kind:           "file",
+		PeerDeviceID:   "peer-1",
+		PeerName:       "Peer",
+		Status:         storage.StatusInProgress,
+		ConflictPolicy: storage.ConflictRename,
+		TotalBytes:     4096,
+		TotalFiles:     1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Close()
+
+	// Restarting Engine recovers in_progress transfers to paused/interrupted.
+	eng2, err := NewEngine(Config{
+		DataDir:     dataDir,
+		DownloadDir: dlDir,
+		DeviceName:  "RestartNode",
+		OSName:      "darwin",
+		ListenAddr:  "127.0.0.1:0",
+		DisableMDNS: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng2.Stop(ctx)
+	if err := eng2.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := eng2.GetTransfer("restart-tr-1")
+	if err != nil || rec.Status != storage.StatusPaused {
+		t.Fatalf("expected restarted transfer to transition to paused, got %+v err=%v", rec, err)
+	}
+}

@@ -119,6 +119,16 @@ type ClipboardEntry struct {
 	CreatedAt    int64  `json:"createdAt"`
 }
 
+// AuditLogEntry records a security-relevant event locally.
+type AuditLogEntry struct {
+	ID            int64  `json:"id"`
+	EventType     string `json:"eventType"`
+	ActorDeviceID string `json:"actorDeviceId"`
+	Summary       string `json:"summary"`
+	Severity      string `json:"severity"` // "info" | "warning" | "critical"
+	CreatedAt     int64  `json:"createdAt"`
+}
+
 // Store wraps SQLite persistence with WAL mode and strict foreign keys.
 type Store struct {
 	db *sql.DB
@@ -146,7 +156,21 @@ func (s *Store) Close() error {
 }
 
 func (s *Store) migrate() error {
-	const schema = `
+	if _, err := s.db.Exec(`
+CREATE TABLE IF NOT EXISTS schema_migrations (
+	version INTEGER PRIMARY KEY,
+	applied_at INTEGER NOT NULL
+);`); err != nil {
+		return err
+	}
+
+	migrations := []struct {
+		version int
+		sql     string
+	}{
+		{
+			version: 1,
+			sql: `
 CREATE TABLE IF NOT EXISTS settings (
 	key TEXT PRIMARY KEY,
 	value TEXT NOT NULL
@@ -220,10 +244,49 @@ CREATE TABLE IF NOT EXISTS clipboard_history (
 	created_at INTEGER NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_clipboard_created ON clipboard_history(created_at DESC);
-`
-	_, err := s.db.Exec(schema)
-	return err
+CREATE INDEX IF NOT EXISTS idx_clipboard_created ON clipboard_history(created_at DESC);`,
+		},
+		{
+			version: 2,
+			sql: `
+CREATE TABLE IF NOT EXISTS audit_logs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	event_type TEXT NOT NULL,
+	actor_device_id TEXT NOT NULL DEFAULT '',
+	summary TEXT NOT NULL,
+	severity TEXT NOT NULL DEFAULT 'info',
+	created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);`,
+		},
+	}
+
+	for _, m := range migrations {
+		var exists int
+		if err := s.db.QueryRow(`SELECT COUNT(1) FROM schema_migrations WHERE version = ?`, m.version).Scan(&exists); err != nil {
+			return err
+		}
+		if exists > 0 {
+			continue
+		}
+		tx, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(m.sql); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("migration v%d: %w", m.version, err)
+		}
+		if _, err := tx.Exec(`INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)`, m.version, time.Now().UnixMilli()); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // GetSettings loads stored settings merged over the provided defaults.
@@ -615,6 +678,80 @@ FROM clipboard_history ORDER BY created_at DESC LIMIT ?`, limit)
 			return nil, err
 		}
 		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// UpdateTransferConflictPolicy updates the conflict policy on a pending transfer.
+func (s *Store) UpdateTransferConflictPolicy(transferID string, policy ConflictPolicy) error {
+	if policy == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE transfers SET conflict_policy = ?, updated_at = ? WHERE id = ?`,
+		string(policy), time.Now().UnixMilli(), transferID)
+	return err
+}
+
+// RecoverInterruptedTransfers transitions active transfers left behind by an unclean restart
+// to StatusPaused so they can be resumed safely without re-sending committed chunks.
+func (s *Store) RecoverInterruptedTransfers() (int64, error) {
+	now := time.Now().UnixMilli()
+	res, err := s.db.Exec(`
+UPDATE transfers
+SET status = ?, error_msg = ?, updated_at = ?
+WHERE status IN (?, ?)`,
+		string(StatusPaused), "interrupted by restart — ready to resume", now,
+		string(StatusInProgress), string(StatusQueued),
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// RecordAuditLog appends a security-audit event and retains the latest 1,000 entries.
+func (s *Store) RecordAuditLog(eventType, actorDeviceID, summary, severity string) error {
+	if severity == "" {
+		severity = "info"
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(
+		`INSERT INTO audit_logs(event_type, actor_device_id, summary, severity, created_at) VALUES(?, ?, ?, ?, ?)`,
+		eventType, actorDeviceID, summary, severity, time.Now().UnixMilli(),
+	); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM audit_logs WHERE id NOT IN (SELECT id FROM audit_logs ORDER BY id DESC LIMIT 1000)`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ListAuditLogs returns recent security audit entries newest-first.
+func (s *Store) ListAuditLogs(limit int) ([]AuditLogEntry, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.db.Query(`
+SELECT id, event_type, actor_device_id, summary, severity, created_at
+FROM audit_logs ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []AuditLogEntry
+	for rows.Next() {
+		var a AuditLogEntry
+		if err := rows.Scan(&a.ID, &a.EventType, &a.ActorDeviceID, &a.Summary, &a.Severity, &a.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
 	}
 	return out, rows.Err()
 }

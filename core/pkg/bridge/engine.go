@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/bridge-connect/bridge/core/internal/clipboard"
 	"github.com/bridge-connect/bridge/core/internal/crypto"
@@ -142,6 +144,10 @@ func (e *Engine) Start(ctx context.Context) error {
 	e.cancel = cancel
 	e.mu.Unlock()
 
+	if _, err := e.store.RecoverInterruptedTransfers(); err != nil {
+		return err
+	}
+
 	if err := e.node.Start(e.cfg.ListenAddr); err != nil {
 		return err
 	}
@@ -225,7 +231,7 @@ func (e *Engine) GetSettings() storage.Settings {
 	return e.settings
 }
 
-// UpdateSettings persists new settings to SQLite.
+// UpdateSettings persists new settings to SQLite and dynamically rebinds the listener if Port changed.
 func (e *Engine) UpdateSettings(s storage.Settings) error {
 	if s.DeviceName == "" {
 		return errors.New("device name cannot be empty")
@@ -233,6 +239,31 @@ func (e *Engine) UpdateSettings(s storage.Settings) error {
 	if s.DownloadDir == "" {
 		return errors.New("download directory cannot be empty")
 	}
+	if s.Port < 1024 || s.Port > 65535 {
+		return errors.New("port must be between 1024 and 65535")
+	}
+
+	prev := e.GetSettings()
+	if s.Port != prev.Port && e.node.Port() > 0 && e.node.Port() != s.Port {
+		restartCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := e.node.RestartListener(restartCtx, fmt.Sprintf(":%d", s.Port)); err != nil {
+			return fmt.Errorf("rebind port %d: %w", s.Port, err)
+		}
+		if e.discovery != nil && !e.cfg.DisableMDNS {
+			e.discovery.Stop()
+			e.mu.RLock()
+			parentCtx := e.ctx
+			e.mu.RUnlock()
+			if parentCtx != nil {
+				e.discovery = discovery.NewService(e.identity, s.DeviceName, e.cfg.OSName, e.node.Port(), func(peers []discovery.DiscoveredPeer) {
+					e.broadcastEvent(server.Event{Type: "discovery:updated", Payload: peers})
+				})
+				_ = e.discovery.Start(parentCtx)
+			}
+		}
+	}
+
 	if err := e.store.SaveSettings(s); err != nil {
 		return err
 	}
@@ -287,6 +318,7 @@ func (e *Engine) PairManual(ctx context.Context, addr, pin string) (pairing.Pair
 func (e *Engine) ConfirmPendingPairing(sessionID string) (storage.TrustedDevice, error) {
 	dev, err := e.pairing.ConfirmSession(sessionID)
 	if err == nil {
+		_ = e.store.RecordAuditLog("pair_confirmed", dev.DeviceID, "Confirmed SAS pairing with "+dev.Name, "info")
 		e.broadcastEvent(server.Event{Type: "device:paired", Payload: dev})
 	}
 	return dev, err
@@ -328,6 +360,7 @@ func (e *Engine) UpdateTrustedDevice(d storage.TrustedDevice) error {
 // RevokeDevice revokes a paired device and drops active sessions.
 func (e *Engine) RevokeDevice(deviceID string) error {
 	e.node.InvalidatePeerClient(deviceID)
+	_ = e.store.RecordAuditLog("device_revoked", deviceID, "Revoked trusted device "+deviceID[:12], "critical")
 	return e.store.RevokeDevice(deviceID)
 }
 
@@ -389,6 +422,7 @@ func (e *Engine) GetTransfer(id string) (*storage.TransferRecord, error) {
 func (e *Engine) PushClipboard(ctx context.Context, deviceID, content, sourceApp string) (storage.ClipboardEntry, error) {
 	sens := clipboard.CheckSensitivity(content, sourceApp, e.GetSettings().ExcludedClipboardApps)
 	if sens.Blocked {
+		_ = e.store.RecordAuditLog("clipboard_blocked", deviceID, "Blocked sensitive manual clipboard push: "+sens.Reason, "warning")
 		return storage.ClipboardEntry{}, fmt.Errorf("blocked by sensitive-content guard: %s", sens.Reason)
 	}
 	peer, addr, err := e.resolveTrustedPeerAddr(deviceID)
@@ -403,6 +437,9 @@ func (e *Engine) PushClipboard(ctx context.Context, deviceID, content, sourceApp
 func (e *Engine) BroadcastClipboard(ctx context.Context, content, sourceApp string) ([]storage.ClipboardEntry, string, error) {
 	ok, reason := e.clipboard.ShouldBroadcastLocal(content, sourceApp, e.GetSettings())
 	if !ok {
+		if reason != "" && !strings.Contains(reason, "disabled") && !strings.Contains(reason, "paused") && !strings.Contains(reason, "loop") && !strings.Contains(reason, "empty") {
+			_ = e.store.RecordAuditLog("clipboard_blocked", "", "Blocked auto clipboard sync: "+reason, "warning")
+		}
 		return nil, reason, nil
 	}
 	devs, err := e.store.ListTrustedDevices(false)
@@ -424,6 +461,11 @@ func (e *Engine) BroadcastClipboard(ctx context.Context, content, sourceApp stri
 		}
 	}
 	return sent, "", nil
+}
+
+// ListAuditLogs returns recent security audit entries.
+func (e *Engine) ListAuditLogs(limit int) ([]storage.AuditLogEntry, error) {
+	return e.store.ListAuditLogs(limit)
 }
 
 // SetClipboardPaused pauses or resumes automatic clipboard syncing.
