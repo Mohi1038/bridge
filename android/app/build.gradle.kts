@@ -15,10 +15,10 @@ val releaseSigningConfigured = listOf(
     releaseKeyPassword,
 ).all { !it.isNullOrBlank() }
 val workflowRunNumber = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull?.toIntOrNull()
-val appVersionCode = workflowRunNumber?.plus(2) ?: 2
+val appVersionCode = workflowRunNumber?.plus(2) ?: 3
 val appVersionName = providers.environmentVariable("BRIDGE_RELEASE_VERSION").orNull
     ?.takeIf { it.startsWith("v") }
-    ?.removePrefix("v") ?: "0.2.0"
+    ?.removePrefix("v") ?: "0.2.1"
 
 if (gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) } && !releaseSigningConfigured) {
     throw GradleException("Android release builds require BRIDGE_ANDROID_KEYSTORE_FILE, BRIDGE_ANDROID_STORE_PASSWORD, BRIDGE_ANDROID_KEY_ALIAS, and BRIDGE_ANDROID_KEY_PASSWORD.")

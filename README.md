@@ -21,20 +21,20 @@
 
 ## Downloads
 
-The `v0.2.0` tag workflow publishes these assets to the [**Releases**](https://github.com/Mohi1038/bridge/releases/latest) page:
+The `v0.2.1` release publishes these assets to the [**Releases**](https://github.com/Mohi1038/bridge/releases/latest) page:
 
 | Platform | Artifact | Notes |
 | :--- | :--- | :--- |
-| **macOS** (Universal) | `Bridge-v0.2.0-macos-universal.zip` | Native Wails + Go app bundle |
-| **Windows** (x64) | `Bridge-v0.2.0-windows-amd64.exe` | Native WebView2 executable |
-| **Android** (API 29+) | `Bridge-v0.2.0-android.apk` | Debug-signed bootstrap build; reinstall required to move to a production-signed APK |
-| **Browser Extension** (MV3) | `Bridge-v0.2.0-browser-extension.zip` | Chrome / Brave / Edge 1-click Handoff |
-| **Linux** (x64) | `Bridge-v0.2.0-linux-amd64.tar.gz` | Wails GUI + GTK3 |
+| **macOS** (Universal) | `Bridge-v0.2.1-macos-universal.zip` | Native Wails + Go app bundle |
+| **Windows** (x64) | `Bridge-v0.2.1-windows-amd64.exe` | Native WebView2 executable |
+| **Android** (API 29+) | `Bridge-v0.2.1-android.apk` | Production-signed; v0.2.0 users must uninstall and reinstall |
+| **Browser Extension** (MV3) | `Bridge-v0.2.1-browser-extension.zip` | Chrome / Brave / Edge 1-click Handoff |
+| **Linux** (x64) | `Bridge-v0.2.1-linux-amd64.tar.gz` | Wails GUI + GTK3 |
 | **Headless / Docker** | `ghcr.io/mohi1038/bridge:latest` | Published to GitHub Packages |
 
-Starting with the next tagged release, downloads will include a `SHA256SUMS` file and GitHub build provenance. If you download all release assets and `SHA256SUMS` into one directory, verify them with `sha256sum -c SHA256SUMS` (macOS: `shasum -a 256 -c SHA256SUMS`). Verify an individual asset's provenance with `gh attestation verify <asset> --repo Mohi1038/bridge`.
+The v0.2.1 release is configured to include a `SHA256SUMS` file and GitHub build provenance. If you download all release assets and `SHA256SUMS` into one directory, verify them with `sha256sum -c SHA256SUMS` (macOS: `shasum -a 256 -c SHA256SUMS`). Verify an individual asset's provenance with `gh attestation verify <asset> --repo Mohi1038/bridge`.
 
-The Android `v0.2.0` APK uses a debug signing key and is not upgrade-compatible with a production signing key. Later tagged releases are configured to require a persistent Android release key; see [Android release signing](docs/release-signing.md) before creating one.
+The Android `v0.2.0` APK uses a debug signing key and is not upgrade-compatible with the production signing key used from v0.2.1 onward. Back up app data, uninstall v0.2.0, and then install the signed v0.2.1 APK. See [Android release signing](docs/release-signing.md).
 
 ---
 

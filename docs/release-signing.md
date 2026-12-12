@@ -36,7 +36,7 @@ Add these environment secrets to `android-release` (not repository-level secrets
 
 Tagged `v*` releases fail instead of publishing an Android APK if these secrets are absent. Non-tag CI builds continue to produce debug APKs for development. The workflow decodes the keystore only into the runner's temporary directory.
 
-For tagged CI builds, the APK version name comes from the tag (for example, `v0.3.0` becomes `0.3.0`) and its version code is the GitHub Actions run number plus two, keeping it above the `v0.2.0` code. Local builds default to version `0.2.0` / code `2`.
+For tagged CI builds, the APK version name comes from the tag (for example, `v0.2.1` becomes `0.2.1`) and its version code is the GitHub Actions run number plus two, keeping it above the `v0.2.0` code. Local builds default to version `0.2.1` / code `3`.
 
 Before signing, CI also verifies that the tagged commit is present in `main` history. This check is defense in depth; it does not replace required environment reviewers or branch protection.
 

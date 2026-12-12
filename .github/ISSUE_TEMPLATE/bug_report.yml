@@ -8,7 +8,7 @@ body:
     attributes:
       label: Bridge version
       description: Include the release version or commit.
-      placeholder: "v0.2.0"
+      placeholder: "v0.2.1"
     validations:
       required: true
   - type: input

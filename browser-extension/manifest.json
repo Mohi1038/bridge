@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Bridge — One-Click Device Handoff",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Send open browser tabs, highlighted excerpts, and links straight to your paired phone or local Bridge Inbox.",
   "icons": {
     "16": "icons/icon-16.png",
