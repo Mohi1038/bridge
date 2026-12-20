@@ -17,7 +17,7 @@ val releaseSigningConfigured = listOf(
 val releaseVersionRaw = providers.environmentVariable("BRIDGE_RELEASE_VERSION").orNull
     ?.takeIf { it.startsWith("v") }
     ?.removePrefix("v")
-val appVersionName = releaseVersionRaw?.takeIf { Regex("""^\d+\.\d+\.\d+$""").matches(it) } ?: "0.2.1"
+val appVersionName = releaseVersionRaw?.takeIf { Regex("""^\d+\.\d+\.\d+$""").matches(it) } ?: "0.2.2"
 val appVersionCode = appVersionName.split('.').let { parts ->
     val major = parts.getOrNull(0)?.toIntOrNull() ?: 0
     val minor = parts.getOrNull(1)?.toIntOrNull() ?: 2

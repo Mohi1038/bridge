@@ -18,24 +18,51 @@
 
 ---
 
-**Bridge** is a local-first, privacy-focused cross-platform personal device operating layer combining resilient file sharing, a unified cross-device **Inbox**, structured **Context Handoff**, instant **Universal Search**, **Trigger → Condition → Action Automation**, and an **opt-in zero-knowledge TLS 1.3 relay**—without mandatory accounts, ads, or telemetry.
+**Bridge** is a local-first, privacy-focused personal device layer for **macOS, Windows, Linux, and Android**—combining resumable file sharing, a searchable cross-device **Inbox**, **Scan-to-Desktop OCR**, 1-click **Browser Handoff**, guest **Browser Drop**, read-only remote folder browsing, and an **opt-in zero-knowledge TLS 1.3 relay**, with zero mandatory accounts, ads, or telemetry.
+
+## Why Bridge?
+
+If you love **LocalSend** or **KDE Connect** and want more than one-off file drops between your computer and Android phone:
+
+| Feature | Bridge | LocalSend | KDE Connect |
+| :--- | :---: | :---: | :---: |
+| **Zero-account local Wi-Fi transfers** | Yes | Yes | Yes |
+| **Resumable `4 MiB` chunked transfers + bitmap** | Yes | No | No |
+| **Persistent searchable Inbox (SQLite FTS5)** | Yes | No | No |
+| **Scan-to-Desktop with offline on-device OCR** | Yes | No | No |
+| **1-click Browser Handoff (MV3 extension)** | Yes | No | Partial |
+| **Guest / iOS Browser Drop via expiring QR** | Yes | No | No |
+| **Read-only remote folder browse (mTLS)** | Yes | No | Yes |
+| **Optional off-Wi-Fi zero-knowledge relay** | Yes | No | No |
+| **TLS 1.3 mTLS + ECDSA P-256 SPKI pinning** | Yes | TLS | TLS |
 
 ## Downloads
 
-The `v0.2.1` release publishes these assets to the [**Releases**](https://github.com/Mohi1038/bridge/releases/latest) page:
+The `v0.2.2` release publishes these assets to the [**Releases**](https://github.com/Mohi1038/bridge/releases/latest) page:
 
 | Platform | Artifact | Notes |
 | :--- | :--- | :--- |
-| **macOS** (Universal) | `Bridge-v0.2.1-macos-universal.zip` | Native Wails + Go app bundle |
-| **Windows** (x64) | `Bridge-v0.2.1-windows-amd64.exe` | Native WebView2 executable |
-| **Android** (API 29+) | `Bridge-v0.2.1-android.apk` | Production-signed; v0.2.0 users must uninstall and reinstall |
-| **Browser Extension** (MV3) | `Bridge-v0.2.1-browser-extension.zip` | Chrome / Brave / Edge 1-click Handoff |
-| **Linux** (x64) | `Bridge-v0.2.1-linux-amd64.tar.gz` | Wails GUI + GTK3 |
-| **Headless / Docker** | `ghcr.io/mohi1038/bridge:latest` | Published to GitHub Packages |
+| **macOS** (Universal) | `Bridge-v0.2.2-macos-universal.zip` | Native Wails + Go app bundle |
+| **Windows** (x64) | `Bridge-v0.2.2-windows-amd64.exe` | Native WebView2 executable |
+| **Android** (API 29+) | `Bridge-v0.2.2-android.apk` | Production-signed; upgrades in-place from `v0.2.1` |
+| **Browser Extension** (MV3) | `Bridge-v0.2.2-browser-extension.zip` | Chrome / Brave / Edge 1-click Handoff |
+| **Linux** (x64) | `Bridge-v0.2.2-linux-amd64.tar.gz` | Wails GUI + GTK3 |
+| **Headless / Docker** | `ghcr.io/mohi1038/bridge:latest` | Multi-arch (`amd64` + `arm64`) on GHCR |
 
-The v0.2.1 release is configured to include a `SHA256SUMS` file and GitHub build provenance. If you download all release assets and `SHA256SUMS` into one directory, verify them with `sha256sum -c SHA256SUMS` (macOS: `shasum -a 256 -c SHA256SUMS`). Verify an individual asset's provenance with `gh attestation verify <asset> --repo Mohi1038/bridge`.
+Verify checksums and provenance before running:
+- Download assets and `SHA256SUMS` into one folder, then run `sha256sum -c SHA256SUMS` (macOS: `shasum -a 256 -c SHA256SUMS`).
+- Verify any asset's GitHub build provenance with `gh attestation verify <asset> --repo Mohi1038/bridge`.
 
-The Android `v0.2.0` APK uses a debug signing key and is not upgrade-compatible with the production signing key used from v0.2.1 onward. Back up app data, uninstall v0.2.0, and then install the signed v0.2.1 APK. See [Android release signing](docs/release-signing.md).
+> **Android updates:** `v0.2.1` users upgrade to `v0.2.2` in-place. Early `v0.2.0` users (debug signing key) must back up data, uninstall `v0.2.0`, and install the signed release APK. You can also track signed APK releases automatically with **[Obtainium](https://github.com/ImranR98/Obtainium)** by adding `https://github.com/Mohi1038/bridge`. See [Android release signing](docs/release-signing.md) and [`CHANGELOG.md`](CHANGELOG.md).
+
+<details>
+<summary><strong>Opening unsigned macOS & Windows builds</strong></summary>
+
+Desktop code signing and notarization are not yet configured. Until they are:
+- **macOS:** Drag `Bridge.app` to `/Applications`, then run `xattr -dr com.apple.quarantine /Applications/Bridge.app` (or Right-Click → **Open**).
+- **Windows:** Click **More info → Run anyway** on the SmartScreen prompt.
+
+</details>
 
 ---
 
@@ -87,6 +114,7 @@ flowchart LR
 - [`docs/protocol-v1.md`](docs/protocol-v1.md) — `BRIDGE/1` wire protocol, QR payload, and chunk bitmap specification.
 - [`docs/remote-connectivity.md`](docs/remote-connectivity.md) — Direct LAN, VPN/Tailnet, and Zero-Knowledge TLS 1.3 Relay architecture, self-hosting guide, and operational cost profile.
 - [`docs/threat-model.md`](docs/threat-model.md) — Threat model, cryptographic design, zero-knowledge relay guarantees, path-traversal containment, and clipboard protections.
+- [`CHANGELOG.md`](CHANGELOG.md) — Release history and upgrade notes.
 - [`SECURITY.md`](SECURITY.md) — Supported versions and private vulnerability reporting guidance.
 
 ---

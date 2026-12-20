@@ -1,0 +1,51 @@
+# Changelog
+
+All notable changes to Bridge are documented in this file.
+Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases adhere to [Semantic Versioning](https://semver.org/).
+
+## [0.2.2] - 2026-12-21
+
+### Security
+- Validated `transferId` (`[A-Za-z0-9_-]{8,64}`) before staging path joins and cleanup on both Go Core and Android.
+- Blocked `/v1/transfers/{id}/commit` unless a transfer is `in_progress` (preventing `text`/`url` approval bypass), while keeping `/commit` idempotent for already-`completed` auto-accepted text/URL transfers.
+- Required a valid TLS 1.3 client certificate matching `deviceId`, `publicKeyB64`, and `certSha256` on `POST /v1/pair/request` across Go Core and Android, and verified the responder TLS certificate on pairing initiation.
+- Gated unpinned manual IP pairing on explicit 6-digit HKDF-SHA256 SAS confirmation on both Desktop (`PairingDialog`) and Android (`PairDeviceModal`) before persisting trust.
+- Enabled `tls.X25519MLKEM768` post-quantum hybrid key exchange ahead of `X25519` and `P-256` in Go Core TLS 1.3 configs.
+- Confined `automate` `move_to_subfolder` source files strictly inside `DownloadDir` (regular non-symlink files only).
+- Validated peer-provided `HandoffPackage.FileRef` as safe relative paths on ingestion, confined desktop `OpenHandoff` reveals inside `DownloadDir`, blocked UNC/network paths in `OpenTransferLocation`, and confined Android `FileOpener` `file://`/absolute paths to app-owned storage.
+- Enforced strict loopback-only endpoint validation (`http://127.0.0.1(:port)`) in the Manifest V3 browser extension before saving config or sending the Bearer token.
+- Brought Android `WebShareServer` to Go security parity: `POST /s/<token>/auth` with HMAC-SHA256 `HttpOnly; SameSite=Strict` cookies, per-IP PIN rate limiting (`5/min`), CSP / `X-Frame-Options` / `Referrer-Policy` headers, and synchronized `usedCount` enforcement in `POST /s/<token>/note`.
+- Enabled outer TLS hostname verification (`HTTPS` endpoint identification) in Android `RelayTunnelManager`, added per-IP auth rate limiting and capacity caps to the Go Relay Server, and enforced TLS 1.3 on standalone `-relay-server`.
+- Added a BouncyCastle raw ASN.1 SAN extension fallback in Android `BridgeIdentity.extractPeerIdentity` so 64-character `bridge://<deviceId>` URIs parse reliably on stricter JDKs (such as Temurin `17.0.21+`).
+- Enabled GitHub Private Vulnerability Reporting and updated `SECURITY.md`, `docs/threat-model.md`, `docs/protocol-v1.md`, and `docs/remote-connectivity.md` to match ECDSA P-256 and SPKI pinning.
+
+### Performance & Reliability
+- Added SQLite migration `v7` (`universal_fts_map`) replacing unindexed FTS5 `doc_id` scans with `O(1)` rowid deletes, cutting 10,000-item FTS5 indexing from ~22s to ~2.3s (`~1.8ms` query latency).
+- Replaced Windows `powershell.exe` clipboard polling with native Win32 `user32.dll` / `kernel32.dll` APIs using `GetClipboardSequenceNumber` fast-path caching.
+- Deferred macOS clipboard reads until `ClipboardSync` is actually enabled (avoiding unexpected startup permission prompts) and XML-escaped the executable path in the LaunchAgent plist.
+- Added nil-engine guards across all Wails-bound methods in `desktop/app.go`, bounded thread pools and chunk semaphore limits on Android servers, and stale link/attempt pruning in Go `webshare`.
+- Updated macOS `CFBundleIdentifier` to `dev.bridge.desktop` and removed placeholder local email metadata.
+
+### Quality, Packaging & CI
+- Added root MIT `LICENSE`, GitHub feature-request & security issue-chooser templates, Dependabot config, and `docs/launch-checklist.md`.
+- Added Android JVM JUnit unit tests (`ProtocolAndCryptoTest`) sharing Go's cross-platform SAS golden vector (`775238`).
+- Added explicit R8/ProGuard keep rules (`android/app/proguard-rules.pro`) and deterministic semver-based Android `versionCode` (`0.2.2` → `2020`).
+- Pinned all GitHub Actions to full 40-character commit SHAs, added `go vet`, `-race`, `govulncheck`, and browser-extension manifest/syntax checks to CI, and enabled multi-arch (`linux/amd64`, `linux/arm64`) Docker builds with tag-gated `:latest` publishing.
+
+## [0.2.1] - 2026-12-12
+
+### Added & Changed
+- Production-signed Android APK release pipeline with `android-release` environment protection.
+- Persisted Android X.509 certificate and enforced SPKI key pinning across leaf certificate renewals.
+- Published `SHA256SUMS` and GitHub build provenance attestations for release artifacts.
+
+## [0.2.0] - 2026-12-12
+
+### Added
+- Bridge Inbox with tags, pinning, archiving, trash recovery, and Android Share Sheet capture.
+- Android Scan-to-Desktop document scanner with on-device offline OCR indexing.
+- Structured Context Handoff (`/v1/handoff`) and Manifest V3 Browser Extension.
+- Temporary LAN Web Share & Browser Drop with expiring QR links, PIN protection, and download limits.
+- Opt-in read-only Approved Remote Folders (`/v1/browse/*`).
+- Universal SQLite FTS5 Search (`Cmd/Ctrl+K`), local entity intelligence, and Bridge Automate rules.
+- Optional self-hostable zero-knowledge TLS 1.3 passthrough Relay (`-relay-server`).

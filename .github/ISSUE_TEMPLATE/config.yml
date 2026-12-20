@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability (Private)
+    url: https://github.com/Mohi1038/bridge/security/advisories/new
+    about: Please report suspected security issues privately. See SECURITY.md for guidelines.
+  - name: Testing & solo device checklist
+    url: https://github.com/Mohi1038/bridge/blob/main/docs/testing.md
+    about: Automated test commands and manual verification steps before filing a bug report.

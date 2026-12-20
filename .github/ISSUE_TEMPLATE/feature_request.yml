@@ -1,0 +1,38 @@
+name: Feature request
+description: Suggest an improvement or new capability for Bridge
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Primary platform
+      options:
+        - Desktop (macOS / Windows / Linux)
+        - Android
+        - Browser Extension
+        - Headless / Docker / Relay
+        - Cross-platform / Protocol
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior you would expect, keeping local-first privacy in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Optional mockups, comparisons, or notes.
+    validations:
+      required: false
