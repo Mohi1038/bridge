@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+
+PackageIdentifier: Mohi1038.Bridge
+PackageVersion: 0.2.2
+InstallerType: portable
+Commands:
+  - bridge
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/Mohi1038/bridge/releases/download/v0.2.2/Bridge-v0.2.2-windows-amd64.exe
+    InstallerSha256: 52CC9E5B2461DFF92C22D4F44F8BCEE240DBC19194D834F09AEE2A50DE0A945A
+ManifestType: installer
+ManifestVersion: 1.6.0

@@ -6,17 +6,9 @@ Everything needed to cut `v0.2.2`, capture high-converting demo media, publish t
 
 ## 1. Cut & Verify the `v0.2.2` Release
 
-1. After pushing the launch-prep commit to `main` and confirming CI is green, tag and push `v0.2.2`:
-   ```sh
-   git tag v0.2.2
-   git push origin v0.2.2
-   ```
-2. Open **GitHub → Actions → Build Bridge Cross-Platform (`v0.2.2`)** and approve the `android-release` environment deployment gate.
-3. Once `publish-release` completes, verify assets and checksums:
-   ```sh
-   gh release view v0.2.2
-   ```
-4. **Install the signed minified release APK** (`Bridge-v0.2.2-android.apk`) on a physical Android phone and verify:
+1. ~~Tag and push `v0.2.2` and approve the `android-release` deployment gate.~~ **Done:** [`v0.2.2` release](https://github.com/Mohi1038/bridge/releases/tag/v0.2.2) published with all release assets, `SHA256SUMS`, and GitHub build provenance attestations.
+2. ~~Verify `SHA256SUMS` and `gh attestation verify` against the downloaded release artifacts.~~ **Done** (see verification summary; `shasum -a 256 -c SHA256SUMS` + `gh attestation verify`).
+3. **Install the signed minified release APK** (`Bridge-v0.2.2-android.apk`) on a physical Android phone and verify:
    - QR pairing and manual IP pairing (confirm **Trust Device** / **Confirm SAS & Trust** gate works on both ends).
    - File transfer > 4 MiB + pause/resume + SHA-256 match.
    - Document Scan + offline OCR arrives searchable in Desktop Inbox (`Cmd/Ctrl+K`).
@@ -54,8 +46,8 @@ cask "bridge" do
 
   app "Bridge.app"
 
-  postflight do
-    system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{appdir}/Bridge.app"]
+  postflight_steps do
+    run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/Bridge.app"]
   end
 
   zap trash: [
@@ -85,11 +77,11 @@ Importable JSON config is committed at [`docs/bridge-obtainium.json`](bridge-obt
 ```
 
 ### C. Store & Directory Submissions
-- **IzzyOnDroid / F-Droid:** Submit after tagging `v0.2.2` with reproducible release APK details and `README.md` screenshots. (Note: `play-services-mlkit-document-scanner` uses Play Services, so mention that clearly for IzzyOnDroid review.)
-- **Chrome Web Store (\$5 one-time fee):** Upload `Bridge-v0.2.2-browser-extension.zip` with screenshots showing 1-click Handoff.
-- **WinGet:** Submit manifest pointing to `Bridge-v0.2.2-windows-amd64.exe` once signed or ready.
-- **AlternativeTo:** Add Bridge as an alternative to *AirDrop*, *LocalSend*, *KDE Connect*, *PairDrop*, and *Pushbullet*.
-- **GitHub Awesome Lists:** Open PRs to `awesome-selfhosted` (highlighting Docker + zero-knowledge relay) and `awesome-privacy`.
+- **IzzyOnDroid / F-Droid:** Fastlane metadata & screenshots are ready at [`fastlane/metadata/android/en-US/`](../fastlane/metadata/android/en-US/) — submit using the template in [`docs/directory-submissions.md`](directory-submissions.md#1-izzyondroid-android). (Clearly notes `play-services-mlkit-document-scanner` dependency.)
+- **Chrome Web Store (\$5 one-time fee):** Ready-to-paste listing, MV3 permission justifications, and public Privacy Policy URL are in [`docs/chrome-web-store.md`](chrome-web-store.md). Upload `Bridge-v0.2.2-browser-extension.zip`.
+- **WinGet:** Ready-to-submit `1.6.0` manifests are in [`packaging/winget/`](../packaging/winget/) — follow [`docs/directory-submissions.md`](directory-submissions.md#2-winget-microsoftwinget-pkgs).
+- **Homebrew Tap Future Updates:** Run [`scripts/update-homebrew-cask.sh`](../scripts/update-homebrew-cask.sh) `vX.Y.Z [--push]` after each new release tag.
+- **AlternativeTo & GitHub Awesome Lists:** Copy-paste entries for AlternativeTo, `awesome-selfhosted`, and `awesome-privacy` are in [`docs/directory-submissions.md`](directory-submissions.md).
 - **GitHub Repo Settings:** GitHub Discussions and discovery topics (`local-first`, `file-transfer`, `android`, `macos`, `wails`, `golang`, `mtls`, `self-hosted`, `ocr`, `privacy`, `zero-knowledge`) are enabled on `Mohi1038/bridge`.
 
 ---
