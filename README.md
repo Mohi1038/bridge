@@ -22,9 +22,9 @@
 
 <div align="center">
   <br/>
-  <img src="docs/assets/bridge-demo.gif" alt="Bridge Demo — Drag-and-drop transfer, Scan-to-Desktop offline OCR, and 1.7 ms Universal Search" width="840" />
+  <img src="docs/assets/bridge-demo.gif" alt="Bridge Demo — 4 MiB chunked transfer, offline OCR scan, 1.7 ms Universal Search preview, Browser Handoff, and Guest Web Share" width="900" />
   <br/>
-  <sub>Watch in <a href="docs/assets/bridge-demo.mp4"><strong>HD MP4 (1280×720)</strong></a> · Drag-and-drop 4 MiB resumable upload → Scan-to-Desktop OCR → Instant <code>⌘K</code> FTS5 search</sub>
+  <sub>Watch in <a href="docs/assets/bridge-demo.mp4"><strong>Full HD MP4 (1920×1080 · 30 fps)</strong></a> · 4 MiB chunked transfer → Offline OCR scan → 1.7 ms <code>⌘K</code> preview → Browser Handoff &amp; Web Share</sub>
   <br/><br/>
 </div>
 

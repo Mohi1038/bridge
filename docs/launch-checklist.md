@@ -21,8 +21,8 @@ Everything needed to cut `v0.2.2`, capture high-converting demo media, publish t
 ## 2. Demo Media — Ready
 
 Studio clean-white assets are generated and embedded in `README.md`:
-- **`docs/assets/bridge-demo.mp4`** (`1280×720` H.264, `725 KB`) — upload directly as native video on Reddit (`r/macapps`, `r/androidapps`, `r/selfhosted`), X, and YouTube Shorts.
-- **`docs/assets/bridge-demo.gif`** (`880×495`, `2.7 MB`) — embedded hero preview in `README.md`.
+- **`docs/assets/bridge-demo.mp4`** (`1920×1080` H.264 High@L4.1, `30 fps`, `1.32 MB`) — upload directly as native video on Reddit (`r/macapps`, `r/androidapps`, `r/selfhosted`), X, and YouTube Shorts.
+- **`docs/assets/bridge-demo.gif`** (`1200×675`, `20 fps`, zero-grain 256-color, `2.06 MB`) — embedded hero preview in `README.md`.
 - **`docs/assets/screenshot-desktop-inbox.png`** — Desktop Inbox + `⌘K` Universal Search (`1.7 ms · FTS5`).
 - **`docs/assets/screenshot-scan-transfer.png`** — Mac ↔ Pixel 9 resumable chunk transfer + offline OCR scan preview.
 - **`docs/assets/screenshot-webshare.png`** — Temporary PIN-protected LAN Web Share QR + guest Safari browser view.
