@@ -134,47 +134,37 @@ class BridgeClient(
             "&nonce=${enc(nonce)}&exp=$expiresAtSec"
     }
 
-    fun parseQrUri(rawUri: String): QrPairingPayload {
-        val uri = Uri.parse(rawUri.trim())
-        require(uri.scheme == "bridge" && uri.host == "pair") { "Invalid bridge://pair URI" }
-        val exp = uri.getQueryParameter("exp")?.toLongOrNull() ?: 0L
-        if (exp > 0 && System.currentTimeMillis() / 1000L > exp) {
-            error("QR pairing token has expired")
-        }
-        val eps = uri.getQueryParameter("ep").orEmpty().split(",").map { it.trim() }.filter { it.isNotEmpty() }
-        val devId = uri.getQueryParameter("id").orEmpty()
-        val cert = uri.getQueryParameter("cert").orEmpty()
-        val pk = uri.getQueryParameter("pk").orEmpty()
-        require(devId.isNotBlank() && cert.isNotBlank() && pk.isNotBlank() && eps.isNotEmpty()) {
-            "QR URI missing required identity or endpoints"
-        }
-        return QrPairingPayload(
-            deviceId = devId,
-            name = uri.getQueryParameter("name") ?: "Desktop",
-            os = uri.getQueryParameter("os") ?: "darwin",
-            publicKeyB64 = pk,
-            certSha256 = cert,
-            endpoints = eps,
-            nonce = uri.getQueryParameter("nonce").orEmpty(),
-            expiresAt = exp,
-        )
-    }
+    fun parseQrUri(rawUri: String): QrPairingPayload = ProtocolValidation.parseQrUri(rawUri)
+
+    data class PairOutcome(
+        val device: TrustedDevice,
+        val sas: String,
+        val autoApproved: Boolean,
+    )
 
     fun pairByQrUri(rawUri: String): Pair<TrustedDevice, String> {
         val qr = parseQrUri(rawUri)
         var lastErr: Throwable? = null
         for (ep in qr.endpoints) {
             val res = runCatching {
-                pairWithEndpoint(ep, qr.deviceId, qr.certSha256, qr.nonce, "")
+                pairWithEndpoint(ep, qr.deviceId, qr.certSha256, qr.nonce, "", persistIfUnapproved = true)
             }
-            if (res.isSuccess) return res.getOrThrow()
+            if (res.isSuccess) {
+                val out = res.getOrThrow()
+                return out.device to out.sas
+            }
             lastErr = res.exceptionOrNull()
         }
         throw IllegalStateException("Could not reach peer endpoints (${qr.endpoints.joinToString()}): ${lastErr?.message}")
     }
 
-    fun pairManual(hostPort: String, pin: String = ""): Pair<TrustedDevice, String> =
-        pairWithEndpoint(hostPort.trim(), null, null, "", pin.trim())
+    fun pairManual(hostPort: String, pin: String = ""): PairOutcome =
+        pairWithEndpoint(hostPort.trim(), null, null, "", pin.trim(), persistIfUnapproved = false)
+
+    fun confirmManualPair(device: TrustedDevice) {
+        repo.upsertTrustedDevice(device)
+        repo.recordAuditLog("pair_approved", device.deviceId, "Confirmed SAS and paired with ${device.name}", "info")
+    }
 
     private fun pairWithEndpoint(
         hostPort: String,
@@ -182,7 +172,8 @@ class BridgeClient(
         expectedCertSha256: String?,
         qrToken: String,
         pin: String,
-    ): Pair<TrustedDevice, String> {
+        persistIfUnapproved: Boolean,
+    ): PairOutcome {
         val cfg = repo.getSettings()
         val nonce = BridgeIdentity.randomNonceHex(16)
         val client = tlsClient(expectedDeviceId, expectedCertSha256)
@@ -202,29 +193,46 @@ class BridgeClient(
             .post(payload.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
-        val respJson = client.newCall(req).execute().use { resp ->
+        val (respJson, peerCert) = client.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) error("Pairing rejected (${resp.code}): $raw")
-            JSONObject(raw)
+            val cert = resp.handshake?.peerCertificates?.firstOrNull() as? java.security.cert.X509Certificate
+            JSONObject(raw) to cert
         }
 
         val peerId = respJson.getString("deviceId")
+        val peerPubB64 = respJson.getString("publicKeyB64")
+        val peerCertHash = respJson.getString("certSha256")
+        val verifiedPeer = peerCert?.let { BridgeIdentity.extractPeerIdentity(it) }
+        if (verifiedPeer == null ||
+            verifiedPeer.deviceId != peerId.lowercase() ||
+            !verifiedPeer.certSha256.equals(peerCertHash, ignoreCase = true) ||
+            verifiedPeer.publicKeyB64 != peerPubB64
+        ) {
+            throw IllegalStateException("Peer TLS certificate does not match pairing response")
+        }
+
         val peerNonce = respJson.getString("nonce")
+        val autoApproved = respJson.optBoolean("autoApproved", false) || persistIfUnapproved
         val sas = BridgeIdentity.deriveSAS(identity.deviceId, peerId, nonce, peerNonce)
         val parts = hostPort.split(":")
         val dev = TrustedDevice(
             deviceId = peerId,
             name = respJson.optString("name", "Desktop"),
             os = respJson.optString("os", "darwin"),
-            publicKeyB64 = respJson.getString("publicKeyB64"),
-            certSha256 = respJson.getString("certSha256"),
+            publicKeyB64 = peerPubB64,
+            certSha256 = peerCertHash,
             lastIp = parts.firstOrNull().orEmpty(),
             port = parts.getOrNull(1)?.toIntOrNull() ?: 53317,
             lastSeenAt = System.currentTimeMillis(),
         )
-        repo.upsertTrustedDevice(dev)
-        repo.recordAuditLog("pair_approved", dev.deviceId, "Paired with ${dev.name}", "info")
-        return dev to sas
+        if (autoApproved) {
+            repo.upsertTrustedDevice(dev)
+            repo.recordAuditLog("pair_approved", dev.deviceId, "Paired with ${dev.name}", "info")
+        } else {
+            repo.recordAuditLog("pair_pending", dev.deviceId, "Awaiting SAS confirmation for ${dev.name}", "info")
+        }
+        return PairOutcome(dev, sas, autoApproved)
     }
 
     fun pauseTransfer(transferId: String) {

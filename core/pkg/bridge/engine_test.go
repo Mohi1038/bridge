@@ -4,6 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -734,5 +738,150 @@ func TestRemoteApprovedFolderBrowseAndPullOverMTLS(t *testing.T) {
 	}
 	if _, err := phone.PullPeerFile(ctx, mac.Identity().DeviceID, approved.ID, "specs/roadmap.md"); err == nil {
 		t.Fatal("expected pull after folder revocation to fail")
+	}
+}
+
+func TestSecurityHardeningPairCertTransferIDAndCommitApproval(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	rx, err := NewEngine(Config{
+		DataDir:     filepath.Join(t.TempDir(), "rx-data"),
+		DownloadDir: filepath.Join(t.TempDir(), "rx-downloads"),
+		DeviceName:  "Receiver",
+		OSName:      "darwin",
+		ListenAddr:  "127.0.0.1:0",
+		DisableMDNS: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rx.Stop(context.Background())
+	if err := rx.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := NewEngine(Config{
+		DataDir:     filepath.Join(t.TempDir(), "tx-data"),
+		DownloadDir: filepath.Join(t.TempDir(), "tx-downloads"),
+		DeviceName:  "Sender",
+		OSName:      "linux",
+		ListenAddr:  "127.0.0.1:0",
+		DisableMDNS: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Stop(context.Background())
+	if err := tx.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Pairing WITHOUT a client TLS certificate must be rejected with 401.
+	noCertClient := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{
+				MinVersion:         tls.VersionTLS13,
+				InsecureSkipVerify: true,
+			},
+		},
+	}
+	pairBody, _ := json.Marshal(map[string]any{
+		"deviceId":     tx.Identity().DeviceID,
+		"name":         "Fake",
+		"os":           "linux",
+		"publicKeyB64": tx.Identity().PublicKeyB64,
+		"certSha256":   tx.Identity().CertSHA256,
+		"nonce":        "abcd1234",
+		"port":         53317,
+	})
+	resp, err := noCertClient.Post(fmt.Sprintf("https://%s/v1/pair/request", rx.Addr()), "application/json", bytes.NewReader(pairBody))
+	if err != nil {
+		t.Fatalf("pair request without client cert failed at transport: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for pairing without client TLS cert, got %d", resp.StatusCode)
+	}
+
+	// 2. Manual unpinned pairing must NOT immediately trust peer on initiator until SAS is confirmed.
+	pairResp, err := tx.PairManual(ctx, rx.Addr(), "")
+	if err != nil {
+		t.Fatalf("PairManual: %v", err)
+	}
+	if pairResp.AutoApproved || pairResp.SessionID == "" {
+		t.Fatalf("expected pending unapproved manual pairing session, got %+v", pairResp)
+	}
+	trustedBefore, _ := tx.ListTrustedDevices(false)
+	if len(trustedBefore) != 0 {
+		t.Fatalf("expected 0 trusted devices before SAS confirmation, got %d", len(trustedBefore))
+	}
+	if _, err := tx.ConfirmPendingPairing(pairResp.SessionID); err != nil {
+		t.Fatalf("ConfirmPendingPairing on initiator: %v", err)
+	}
+	// Confirm responder side as well so mTLS transfers are permitted.
+	rxPending := rx.ListPendingPairings()
+	if len(rxPending) != 1 {
+		t.Fatalf("expected 1 pending pairing on responder, got %d", len(rxPending))
+	}
+	if _, err := rx.ConfirmPendingPairing(rxPending[0].SessionID); err != nil {
+		t.Fatalf("ConfirmPendingPairing on responder: %v", err)
+	}
+
+	// Build an mTLS client for tx -> rx.
+	txClient := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: tx.identity.ClientTLSConfig(rx.Identity().DeviceID, rx.Identity().CertSHA256),
+		},
+	}
+
+	// 3. Traversal transferId must be rejected with 400.
+	badInit, _ := json.Marshal(map[string]any{
+		"transferId": "../escape",
+		"kind":       "text",
+		"items": []map[string]any{
+			{"itemIndex": 0, "relPath": "note.txt", "sizeBytes": 5, "chunkSize": 1024, "textContent": "hello"},
+		},
+	})
+	resp, err = txClient.Post(fmt.Sprintf("https://%s/v1/transfers/init", rx.Addr()), "application/json", bytes.NewReader(badInit))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for traversal transferId, got %d", resp.StatusCode)
+	}
+
+	// 4. Text transfer pending approval MUST reject /commit with 409 Conflict.
+	pendingID := "pending-text-123456"
+	initBody, _ := json.Marshal(map[string]any{
+		"transferId": pendingID,
+		"kind":       "text",
+		"items": []map[string]any{
+			{"itemIndex": 0, "relPath": "note.txt", "sizeBytes": 5, "chunkSize": 1024, "textContent": "hello"},
+		},
+	})
+	resp, err = txClient.Post(fmt.Sprintf("https://%s/v1/transfers/init", rx.Addr()), "application/json", bytes.NewReader(initBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var initRes transfer.InitResponse
+	if err := json.NewDecoder(resp.Body).Decode(&initRes); err != nil {
+		resp.Body.Close()
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if initRes.Status != storage.StatusPendingApproval {
+		t.Fatalf("expected pending_approval, got %s", initRes.Status)
+	}
+	resp, err = txClient.Post(fmt.Sprintf("https://%s/v1/transfers/%s/commit", rx.Addr(), pendingID), "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 when committing pending_approval transfer, got %d", resp.StatusCode)
 	}
 }

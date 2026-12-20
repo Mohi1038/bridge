@@ -80,8 +80,43 @@ func TestUniversalSearchFTSSyncAnd10kLatency(t *testing.T) {
 	if err != nil || len(benchHits) == 0 {
 		t.Fatalf("10k benchmark search failed: err=%v hits=%d", err, len(benchHits))
 	}
-	if elapsed >= 50*time.Millisecond {
-		t.Fatalf("expected 10k FTS5 search < 50ms, took %v", elapsed)
+	if elapsed >= max10kSearchLatency {
+		t.Fatalf("expected 10k FTS5 search < %v, took %v", max10kSearchLatency, elapsed)
 	}
 	t.Logf("10k FTS5 query completed in %v", elapsed)
+
+	// Verify updating an existing item replaces its FTS entry without duplicates.
+	updatedItem := storage.InboxItem{
+		ID:               "bench-9876",
+		Kind:             "note",
+		Title:            "Updated Benchmark Document 9876",
+		Body:             "Uniquereplacedtoken9876 payload",
+		SourceDeviceName: "MacBook",
+		Tags:             []string{"bench"},
+		CreatedAt:        now,
+		UpdatedAt:        now + 20000,
+	}
+	if err := store.UpsertInboxItem(updatedItem); err != nil {
+		t.Fatal(err)
+	}
+	replacedHits, err := searchSvc.Search(storage.SearchQuery{Query: "Uniquereplacedtoken9876", Limit: 10})
+	if err != nil || len(replacedHits) != 1 || replacedHits[0].ID != "bench-9876" {
+		t.Fatalf("expected exactly 1 hit for updated item, got %+v err=%v", replacedHits, err)
+	}
+	oldHits, _ := searchSvc.Search(storage.SearchQuery{Query: "synchronization 9876", Limit: 10})
+	if len(oldHits) != 0 {
+		t.Fatalf("expected old FTS entry removed on update, got %+v", oldHits)
+	}
+
+	// Verify ReindexUniversalFTS keeps the rowid map in sync for subsequent deletes.
+	if err := store.ReindexUniversalFTS(); err != nil {
+		t.Fatal(err)
+	}
+	if err := inboxSvc.Trash("bench-9876"); err != nil {
+		t.Fatal(err)
+	}
+	afterReindexTrash, _ := searchSvc.Search(storage.SearchQuery{Query: "Uniquereplacedtoken9876", Limit: 10})
+	if len(afterReindexTrash) != 0 {
+		t.Fatalf("expected trashed item removed after reindex, got %+v", afterReindexTrash)
+	}
 }

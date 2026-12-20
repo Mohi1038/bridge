@@ -142,7 +142,10 @@ class RelayTunnelManager(
         raw.connect(InetSocketAddress(host, port), 8000)
         val sock: Socket = if (useTls) {
             val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(raw, host, port, true) as SSLSocket
-            ssl.sslParameters = SSLParameters().apply { serverNames = listOf(javax.net.ssl.SNIHostName(host)) }
+            ssl.sslParameters = SSLParameters().apply {
+                serverNames = listOf(javax.net.ssl.SNIHostName(host))
+                endpointIdentificationAlgorithm = "HTTPS"
+            }
             ssl.startHandshake()
             ssl
         } else {

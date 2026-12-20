@@ -9,6 +9,38 @@ import (
 	"github.com/bridge-connect/bridge/core/internal/storage"
 )
 
+func TestValidateTransferID(t *testing.T) {
+	good := []string{
+		"12345678",
+		"550e8400-e29b-41d4-a716-446655440000",
+		"transfer_ABC-123456",
+		strings.Repeat("a", 64),
+	}
+	for _, id := range good {
+		if err := ValidateTransferID(id); err != nil {
+			t.Fatalf("expected transfer ID %q to be valid, got %v", id, err)
+		}
+	}
+	bad := []string{
+		"",
+		"short",
+		"..",
+		"../escape123",
+		"../../etc/passwd",
+		"abc/def12345",
+		"abc\\def12345",
+		"abc def 12345",
+		"abc\x00def12345",
+		"abc..def12345",
+		strings.Repeat("a", 65),
+	}
+	for _, id := range bad {
+		if err := ValidateTransferID(id); err == nil {
+			t.Fatalf("expected transfer ID %q to be rejected", id)
+		}
+	}
+}
+
 func TestSanitizeRelativePathRejectsAttacks(t *testing.T) {
 	badPaths := []string{
 		"",

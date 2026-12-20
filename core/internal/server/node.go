@@ -417,13 +417,15 @@ func (n *Node) handlePairRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Verify that if the peer connected via TLS, its presented client certificate matches req.DeviceID.
-	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
-		certDevID, certHash, _, err := crypto.ExtractDeviceIDFromCert(r.TLS.PeerCertificates[0])
-		if err != nil || certDevID != req.DeviceID || !strings.EqualFold(certHash, req.CertSHA256) {
-			writeJSONError(w, http.StatusUnauthorized, "pairing identity does not match TLS certificate")
-			return
-		}
+	// Require a TLS 1.3 client certificate matching req.DeviceID, req.PublicKeyB64, and req.CertSHA256.
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		writeJSONError(w, http.StatusUnauthorized, "client TLS certificate required for pairing")
+		return
+	}
+	certDevID, certHash, certPubB64, err := crypto.ExtractDeviceIDFromCert(r.TLS.PeerCertificates[0])
+	if err != nil || certDevID != strings.ToLower(req.DeviceID) || !strings.EqualFold(certHash, req.CertSHA256) || certPubB64 != req.PublicKeyB64 {
+		writeJSONError(w, http.StatusUnauthorized, "pairing identity does not match TLS certificate")
+		return
 	}
 
 	cfg := n.getSettings()
@@ -448,7 +450,11 @@ func (n *Node) handleTransferInit(w http.ResponseWriter, r *http.Request, peer s
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.TransferID == "" || len(req.Items) == 0 || len(req.Items) > transfer.MaxManifestFiles {
+	if err := transfer.ValidateTransferID(req.TransferID); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(req.Items) == 0 || len(req.Items) > transfer.MaxManifestFiles {
 		writeJSONError(w, http.StatusBadRequest, "invalid transfer manifest")
 		return
 	}
@@ -583,6 +589,10 @@ func (n *Node) handleTransferInit(w http.ResponseWriter, r *http.Request, peer s
 
 func (n *Node) handleTransferStatus(w http.ResponseWriter, r *http.Request, peer storage.TrustedDevice) {
 	transferID := r.PathValue("id")
+	if err := transfer.ValidateTransferID(transferID); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	tr, err := n.store.GetTransfer(transferID)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
@@ -608,6 +618,10 @@ func (n *Node) handleTransferStatus(w http.ResponseWriter, r *http.Request, peer
 
 func (n *Node) handlePutChunk(w http.ResponseWriter, r *http.Request, peer storage.TrustedDevice) {
 	transferID := r.PathValue("id")
+	if err := transfer.ValidateTransferID(transferID); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	itemIdx, err := strconv.Atoi(r.PathValue("itemIndex"))
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid itemIndex")
@@ -698,6 +712,10 @@ func (n *Node) handlePutChunk(w http.ResponseWriter, r *http.Request, peer stora
 
 func (n *Node) handleCommitTransfer(w http.ResponseWriter, r *http.Request, peer storage.TrustedDevice) {
 	transferID := r.PathValue("id")
+	if err := transfer.ValidateTransferID(transferID); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	tr, err := n.store.GetTransfer(transferID)
 	if err != nil || tr == nil {
 		writeJSONError(w, http.StatusNotFound, "transfer not found")
@@ -707,8 +725,22 @@ func (n *Node) handleCommitTransfer(w http.ResponseWriter, r *http.Request, peer
 		writeJSONError(w, http.StatusForbidden, "transfer belongs to another peer")
 		return
 	}
-	if tr.Status == storage.StatusRejected || tr.Status == storage.StatusCancelled {
-		writeJSONError(w, http.StatusConflict, "transfer was rejected or cancelled")
+	if tr.Status == storage.StatusCompleted {
+		savedPaths := make([]string, 0, len(tr.Items))
+		for _, item := range tr.Items {
+			if item.FinalPath != "" {
+				savedPaths = append(savedPaths, item.FinalPath)
+			}
+		}
+		writeJSON(w, http.StatusOK, transfer.CommitResponse{
+			TransferID: tr.ID,
+			Status:     storage.StatusCompleted,
+			SavedPaths: savedPaths,
+		})
+		return
+	}
+	if tr.Status != storage.StatusInProgress {
+		writeJSONError(w, http.StatusConflict, "transfer cannot be committed in status: "+string(tr.Status))
 		return
 	}
 
@@ -767,6 +799,10 @@ func (n *Node) handleCommitTransfer(w http.ResponseWriter, r *http.Request, peer
 
 func (n *Node) handlePeerCancel(w http.ResponseWriter, r *http.Request, peer storage.TrustedDevice) {
 	transferID := r.PathValue("id")
+	if err := transfer.ValidateTransferID(transferID); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	tr, err := n.store.GetTransfer(transferID)
 	if err != nil || tr == nil {
 		writeJSONError(w, http.StatusNotFound, "transfer not found")
@@ -970,6 +1006,13 @@ func (n *Node) PairWithEndpoint(ctx context.Context, addr string, qr *pairing.QR
 	if err := json.NewDecoder(resp.Body).Decode(&pairResp); err != nil {
 		return pairing.PairResponse{}, err
 	}
+	if resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 {
+		return pairing.PairResponse{}, errors.New("peer presented no TLS certificate")
+	}
+	certDevID, certHash, certPubB64, err := crypto.ExtractDeviceIDFromCert(resp.TLS.PeerCertificates[0])
+	if err != nil || certDevID != strings.ToLower(pairResp.DeviceID) || !strings.EqualFold(certHash, pairResp.CertSHA256) || certPubB64 != pairResp.PublicKeyB64 {
+		return pairing.PairResponse{}, errors.New("peer TLS certificate does not match pairing response")
+	}
 
 	sas, err := crypto.DeriveSAS(n.identity.DeviceID, pairResp.DeviceID, nonce, pairResp.Nonce)
 	if err != nil {
@@ -992,10 +1035,21 @@ func (n *Node) PairWithEndpoint(ctx context.Context, addr string, qr *pairing.QR
 		PairedAt:     now,
 		LastSeenAt:   now,
 	}
-	if err := n.store.UpsertTrustedDevice(peer); err != nil {
+	if qr != nil || pairResp.AutoApproved {
+		if err := n.store.UpsertTrustedDevice(peer); err != nil {
+			return pairing.PairResponse{}, err
+		}
+		n.emit(Event{Type: "device:paired", Payload: peer})
+		return pairResp, nil
+	}
+
+	sess, err := n.pairing.RegisterPendingSession(peer, sas, nonce, pairResp.Nonce)
+	if err != nil {
 		return pairing.PairResponse{}, err
 	}
-	n.emit(Event{Type: "device:paired", Payload: peer})
+	pairResp.SessionID = sess.SessionID
+	_ = n.store.RecordAuditLog("pair_pending", peer.DeviceID, "Pending initiator SAS verification for "+peer.Name, "info")
+	n.emit(Event{Type: "pair:pending", Payload: sess})
 	return pairResp, nil
 }
 

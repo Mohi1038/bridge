@@ -510,6 +510,16 @@ CREATE TABLE IF NOT EXISTS approved_folders (
 	created_at INTEGER NOT NULL
 );`,
 		},
+		{
+			version: 7,
+			sql: `
+CREATE TABLE IF NOT EXISTS universal_fts_map (
+	doc_id TEXT PRIMARY KEY,
+	fts_rowid INTEGER NOT NULL
+);
+INSERT OR REPLACE INTO universal_fts_map(doc_id, fts_rowid)
+SELECT doc_id, rowid FROM universal_fts;`,
+		},
 	}
 
 	for _, m := range migrations {
@@ -1460,22 +1470,42 @@ func scanHandoff(s scanner) (HandoffPackage, error) {
 
 type sqlExecer interface {
 	Exec(query string, args ...any) (sql.Result, error)
+	QueryRow(query string, args ...any) *sql.Row
 }
 
 func (s *Store) deleteFTSEntry(ex sqlExecer, docID string) error {
-	_, err := ex.Exec(`DELETE FROM universal_fts WHERE doc_id = ?`, docID)
+	var rowID int64
+	err := ex.QueryRow(`SELECT fts_rowid FROM universal_fts_map WHERE doc_id = ?`, docID).Scan(&rowID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := ex.Exec(`DELETE FROM universal_fts WHERE rowid = ?`, rowID); err != nil {
+		return err
+	}
+	_, err = ex.Exec(`DELETE FROM universal_fts_map WHERE doc_id = ?`, docID)
 	return err
 }
 
 func (s *Store) upsertFTSEntry(ex sqlExecer, docID, sourceType, kind, deviceID, targetRef string, createdAt int64, title, body, tags, deviceName string) error {
-	if _, err := ex.Exec(`DELETE FROM universal_fts WHERE doc_id = ?`, docID); err != nil {
+	if err := s.deleteFTSEntry(ex, docID); err != nil {
 		return err
 	}
-	_, err := ex.Exec(`
+	res, err := ex.Exec(`
 INSERT INTO universal_fts(doc_id, source_type, kind, device_id, target_ref, created_at, title, body, tags, device_name)
 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		docID, sourceType, kind, deviceID, targetRef, createdAt, title, body, tags, deviceName,
 	)
+	if err != nil {
+		return err
+	}
+	rowID, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	_, err = ex.Exec(`INSERT OR REPLACE INTO universal_fts_map(doc_id, fts_rowid) VALUES(?, ?)`, docID, rowID)
 	return err
 }
 
@@ -1513,6 +1543,9 @@ func (s *Store) ReindexUniversalFTS() error {
 	defer tx.Rollback()
 
 	if _, err := tx.Exec(`DELETE FROM universal_fts`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM universal_fts_map`); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`
@@ -1553,6 +1586,11 @@ SELECT 'transfer:' || t.id, 'transfer', t.kind, t.peer_device_id,
 	COALESCE((SELECT group_concat(rel_path || ' ' || text_content, char(10)) FROM transfer_items WHERE transfer_id = t.id), ''),
 	t.status, t.peer_name
 FROM transfers t`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+INSERT OR REPLACE INTO universal_fts_map(doc_id, fts_rowid)
+SELECT doc_id, rowid FROM universal_fts`); err != nil {
 		return err
 	}
 	return tx.Commit()

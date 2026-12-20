@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"io"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -106,5 +107,42 @@ func TestZeroKnowledgeRelayEndToEndMutualTLS13(t *testing.T) {
 	defer shortCancel()
 	if _, err := clientC.DialPeer(shortCtx, idB.DeviceID); err == nil {
 		t.Fatalf("expected untrusted peer tunnel dial to be ignored by Device B")
+	}
+}
+
+func TestRelayRateLimitAndNoncePruning(t *testing.T) {
+	srv := NewServer()
+	now := time.Now().UnixMilli()
+	// Pre-fill expired nonces beyond pruning threshold and verify they get evicted.
+	for i := 0; i < maxNonces/4+5; i++ {
+		srv.nonces["old:"+string(rune(i))] = now - maxClockSkew.Milliseconds() - 10_000
+	}
+	id, err := crypto.LoadOrCreateIdentity(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodGet, "http://relay.local/v1/relay/presence", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.RemoteAddr = "198.51.100.10:12345"
+	if err := signRequest(req, id, "presence", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.authenticateRequest(req, "presence", ""); err != nil {
+		t.Fatalf("expected auth after nonce pruning to succeed: %v", err)
+	}
+	if len(srv.nonces) != 1 {
+		t.Fatalf("expected expired nonces to be pruned, got %d remaining", len(srv.nonces))
+	}
+
+	// Verify per-IP auth rate limiting.
+	for i := 0; i < maxRelayAuthPerMin-1; i++ {
+		if !srv.allowAuthAttempt("198.51.100.10:12345") {
+			t.Fatalf("rate limiter tripped early at %d", i)
+		}
+	}
+	if srv.allowAuthAttempt("198.51.100.10:12345") {
+		t.Fatalf("expected rate limit after %d attempts", maxRelayAuthPerMin)
 	}
 }

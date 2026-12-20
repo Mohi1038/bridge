@@ -59,22 +59,35 @@ func (a *App) shutdown(ctx context.Context) {
 	}
 }
 
-func (a *App) GetIdentity() (bridge.LocalIdentityInfo, error) {
+func (a *App) requireEngine() (*bridge.Engine, error) {
 	if a.engine == nil {
-		return bridge.LocalIdentityInfo{}, fmt.Errorf("engine not initialized")
+		return nil, fmt.Errorf("engine not initialized")
 	}
-	return a.engine.Identity(), nil
+	return a.engine, nil
+}
+
+func (a *App) GetIdentity() (bridge.LocalIdentityInfo, error) {
+	eng, err := a.requireEngine()
+	if err != nil {
+		return bridge.LocalIdentityInfo{}, err
+	}
+	return eng.Identity(), nil
 }
 
 func (a *App) GetSettings() (bridge.Settings, error) {
-	if a.engine == nil {
-		return bridge.Settings{}, fmt.Errorf("engine not initialized")
+	eng, err := a.requireEngine()
+	if err != nil {
+		return bridge.Settings{}, err
 	}
-	return a.engine.GetSettings(), nil
+	return eng.GetSettings(), nil
 }
 
 func (a *App) UpdateSettings(s bridge.Settings) error {
-	if err := a.engine.UpdateSettings(s); err != nil {
+	eng, err := a.requireEngine()
+	if err != nil {
+		return err
+	}
+	if err := eng.UpdateSettings(s); err != nil {
 		return err
 	}
 	_ = configureLaunchAtStartup(s.LaunchAtStartup)
@@ -82,60 +95,99 @@ func (a *App) UpdateSettings(s bridge.Settings) error {
 }
 
 func (a *App) ListAuditLogs(limit int) ([]bridge.AuditLogEntry, error) {
-	if a.engine == nil {
-		return nil, fmt.Errorf("engine not initialized")
+	eng, err := a.requireEngine()
+	if err != nil {
+		return nil, err
 	}
-	return a.engine.ListAuditLogs(limit)
+	return eng.ListAuditLogs(limit)
 }
 
 func (a *App) ListInboxItems(filter bridge.InboxFilter) ([]bridge.InboxItem, error) {
-	if a.engine == nil {
-		return nil, fmt.Errorf("engine not initialized")
+	eng, err := a.requireEngine()
+	if err != nil {
+		return nil, err
 	}
-	return a.engine.ListInboxItems(filter)
+	return eng.ListInboxItems(filter)
 }
 
 func (a *App) CreateInboxNote(title, body string, tags []string) (bridge.InboxItem, error) {
-	if a.engine == nil {
-		return bridge.InboxItem{}, fmt.Errorf("engine not initialized")
+	eng, err := a.requireEngine()
+	if err != nil {
+		return bridge.InboxItem{}, err
 	}
-	return a.engine.CreateInboxNote(title, body, tags)
+	return eng.CreateInboxNote(title, body, tags)
 }
 
 func (a *App) ToggleInboxPin(id string, pinned bool) error {
-	return a.engine.ToggleInboxPin(id, pinned)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return err
+	}
+	return eng.ToggleInboxPin(id, pinned)
 }
 
 func (a *App) SetInboxArchived(id string, archived bool) error {
-	return a.engine.SetInboxArchived(id, archived)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return err
+	}
+	return eng.SetInboxArchived(id, archived)
 }
 
 func (a *App) UpdateInboxTags(id string, tags []string) error {
-	return a.engine.UpdateInboxTags(id, tags)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return err
+	}
+	return eng.UpdateInboxTags(id, tags)
 }
 
 func (a *App) TrashInboxItem(id string) error {
-	return a.engine.TrashInboxItem(id)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return err
+	}
+	return eng.TrashInboxItem(id)
 }
 
 func (a *App) RestoreInboxItem(id string) error {
-	return a.engine.RestoreInboxItem(id)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return err
+	}
+	return eng.RestoreInboxItem(id)
 }
 
 func (a *App) EmptyInboxTrash() (int64, error) {
-	return a.engine.EmptyInboxTrash()
+	eng, err := a.requireEngine()
+	if err != nil {
+		return 0, err
+	}
+	return eng.EmptyInboxTrash()
 }
 
 func (a *App) SendHandoff(deviceID, contentType, title, rawURL, selectedText, note, fileRef string, tags []string) (bridge.HandoffPackage, error) {
-	return a.engine.SendHandoff(a.ctx, deviceID, contentType, title, rawURL, selectedText, note, fileRef, tags)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return bridge.HandoffPackage{}, err
+	}
+	return eng.SendHandoff(a.ctx, deviceID, contentType, title, rawURL, selectedText, note, fileRef, tags)
 }
 
 func (a *App) ListHandoffs(status string, limit int) ([]bridge.HandoffPackage, error) {
-	return a.engine.ListHandoffs(status, limit)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return nil, err
+	}
+	return eng.ListHandoffs(status, limit)
 }
 
 func (a *App) OpenHandoff(id string) (*bridge.HandoffPackage, error) {
-	h, err := a.engine.OpenHandoff(id)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return nil, err
+	}
+	h, err := eng.OpenHandoff(id)
 	if err != nil || h == nil {
 		return h, err
 	}
@@ -148,67 +200,107 @@ func (a *App) OpenHandoff(id string) (*bridge.HandoffPackage, error) {
 }
 
 func (a *App) DismissHandoff(id string) error {
-	return a.engine.DismissHandoff(id)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return err
+	}
+	return eng.DismissHandoff(id)
 }
 
 func (a *App) SaveHandoffToInbox(id string) (bridge.InboxItem, error) {
-	return a.engine.SaveHandoffToInbox(id)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return bridge.InboxItem{}, err
+	}
+	return eng.SaveHandoffToInbox(id)
 }
 
 func (a *App) SearchUniversal(q bridge.SearchQuery) ([]bridge.SearchResult, error) {
-	if a.engine == nil {
-		return nil, fmt.Errorf("engine not initialized")
+	eng, err := a.requireEngine()
+	if err != nil {
+		return nil, err
 	}
-	return a.engine.SearchUniversal(q)
+	return eng.SearchUniversal(q)
 }
 
 func (a *App) ReindexUniversalSearch() error {
-	return a.engine.ReindexUniversalSearch()
+	eng, err := a.requireEngine()
+	if err != nil {
+		return err
+	}
+	return eng.ReindexUniversalSearch()
 }
 
 func (a *App) AnalyzeInboxItem(id string) (bridge.AnalysisResult, error) {
-	return a.engine.AnalyzeInboxItem(id)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return bridge.AnalysisResult{}, err
+	}
+	return eng.AnalyzeInboxItem(id)
 }
 
 func (a *App) FindRelatedInboxItems(id string, limit int) ([]bridge.InboxItem, error) {
-	return a.engine.FindRelatedInboxItems(id, limit)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return nil, err
+	}
+	return eng.FindRelatedInboxItems(id, limit)
 }
 
 func (a *App) ListAutomationRules() ([]bridge.AutomationRule, error) {
-	if a.engine == nil {
-		return nil, fmt.Errorf("engine not initialized")
+	eng, err := a.requireEngine()
+	if err != nil {
+		return nil, err
 	}
-	return a.engine.ListAutomationRules()
+	return eng.ListAutomationRules()
 }
 
 func (a *App) SaveAutomationRule(rule bridge.AutomationRule) (bridge.AutomationRule, error) {
-	return a.engine.SaveAutomationRule(rule)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return bridge.AutomationRule{}, err
+	}
+	return eng.SaveAutomationRule(rule)
 }
 
 func (a *App) ToggleAutomationRule(id string, enabled bool) error {
-	return a.engine.ToggleAutomationRule(id, enabled)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return err
+	}
+	return eng.ToggleAutomationRule(id, enabled)
 }
 
 func (a *App) DeleteAutomationRule(id string) error {
-	return a.engine.DeleteAutomationRule(id)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return err
+	}
+	return eng.DeleteAutomationRule(id)
 }
 
 func (a *App) ListAutomationRuns(limit int) ([]bridge.AutomationRun, error) {
-	if a.engine == nil {
-		return nil, fmt.Errorf("engine not initialized")
+	eng, err := a.requireEngine()
+	if err != nil {
+		return nil, err
 	}
-	return a.engine.ListAutomationRuns(limit)
+	return eng.ListAutomationRuns(limit)
 }
 
 func (a *App) RespondAutomationRun(runID string, approve bool) (*bridge.AutomationRun, error) {
-	return a.engine.RespondAutomationRun(runID, approve)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return nil, err
+	}
+	return eng.RespondAutomationRun(runID, approve)
 }
 
 func (a *App) GetRelayStatus() (bridge.RelayStatus, error) {
-	if a.engine == nil {
-		return bridge.RelayStatus{}, fmt.Errorf("engine not initialized")
+	eng, err := a.requireEngine()
+	if err != nil {
+		return bridge.RelayStatus{}, err
 	}
-	return a.engine.GetRelayStatus(), nil
+	return eng.GetRelayStatus(), nil
 }
 
 func (a *App) OpenSafeURL(rawURL string) error {
@@ -241,6 +333,10 @@ func (a *App) showWindow() {
 }
 
 func (a *App) ChooseDownloadDir() (string, error) {
+	eng, err := a.requireEngine()
+	if err != nil {
+		return "", err
+	}
 	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
 		Title:                "Select Bridge Download Folder",
 		CanCreateDirectories: true,
@@ -248,32 +344,50 @@ func (a *App) ChooseDownloadDir() (string, error) {
 	if err != nil || dir == "" {
 		return "", err
 	}
-	s := a.engine.GetSettings()
+	s := eng.GetSettings()
 	s.DownloadDir = dir
-	if err := a.engine.UpdateSettings(s); err != nil {
+	if err := eng.UpdateSettings(s); err != nil {
 		return "", err
 	}
 	return dir, nil
 }
 
 func (a *App) GenerateQR() (bridge.QRResult, error) {
-	return a.engine.GenerateQR()
+	eng, err := a.requireEngine()
+	if err != nil {
+		return bridge.QRResult{}, err
+	}
+	return eng.GenerateQR()
 }
 
 func (a *App) PairByQR(rawURI string) (bridge.PairResponse, error) {
-	return a.engine.PairByQR(a.ctx, rawURI)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return bridge.PairResponse{}, err
+	}
+	return eng.PairByQR(a.ctx, rawURI)
 }
 
 func (a *App) PairManual(addr, pin string) (bridge.PairResponse, error) {
-	return a.engine.PairManual(a.ctx, addr, pin)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return bridge.PairResponse{}, err
+	}
+	return eng.PairManual(a.ctx, addr, pin)
 }
 
 func (a *App) ConfirmPendingPairing(sessionID string) (bridge.TrustedDevice, error) {
-	return a.engine.ConfirmPendingPairing(sessionID)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return bridge.TrustedDevice{}, err
+	}
+	return eng.ConfirmPendingPairing(sessionID)
 }
 
 func (a *App) RejectPendingPairing(sessionID string) {
-	a.engine.RejectPendingPairing(sessionID)
+	if eng, err := a.requireEngine(); err == nil {
+		eng.RejectPendingPairing(sessionID)
+	}
 }
 
 func (a *App) ListPendingPairings() []bridge.PendingSession {
@@ -291,88 +405,158 @@ func (a *App) ListDiscoveredPeers() []bridge.DiscoveredPeer {
 }
 
 func (a *App) ProbeEndpoint(addr string) (bridge.DiagnosticReport, error) {
-	_, report, err := a.engine.ProbeEndpoint(a.ctx, addr)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return bridge.DiagnosticReport{}, err
+	}
+	_, report, err := eng.ProbeEndpoint(a.ctx, addr)
 	return report, err
 }
 
 func (a *App) ListTrustedDevices(includeRevoked bool) ([]bridge.TrustedDevice, error) {
-	return a.engine.ListTrustedDevices(includeRevoked)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return nil, err
+	}
+	return eng.ListTrustedDevices(includeRevoked)
 }
 
 func (a *App) UpdateTrustedDevice(d bridge.TrustedDevice) error {
-	return a.engine.UpdateTrustedDevice(d)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return err
+	}
+	return eng.UpdateTrustedDevice(d)
 }
 
 func (a *App) RevokeDevice(deviceID string) error {
-	return a.engine.RevokeDevice(deviceID)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return err
+	}
+	return eng.RevokeDevice(deviceID)
 }
 
 func (a *App) DeleteDevice(deviceID string) error {
-	return a.engine.DeleteDevice(deviceID)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return err
+	}
+	return eng.DeleteDevice(deviceID)
 }
 
 func (a *App) SelectFilesAndSend(deviceID string) (*bridge.TransferRecord, error) {
+	eng, err := a.requireEngine()
+	if err != nil {
+		return nil, err
+	}
 	files, err := runtime.OpenMultipleFilesDialog(a.ctx, runtime.OpenDialogOptions{
 		Title: "Select Files to Send via Bridge",
 	})
 	if err != nil || len(files) == 0 {
 		return nil, err
 	}
-	return a.engine.SendFiles(a.ctx, deviceID, files)
+	return eng.SendFiles(a.ctx, deviceID, files)
 }
 
 func (a *App) SelectFolderAndSend(deviceID string) (*bridge.TransferRecord, error) {
+	eng, err := a.requireEngine()
+	if err != nil {
+		return nil, err
+	}
 	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
 		Title: "Select Folder to Send via Bridge",
 	})
 	if err != nil || dir == "" {
 		return nil, err
 	}
-	return a.engine.SendFiles(a.ctx, deviceID, []string{dir})
+	return eng.SendFiles(a.ctx, deviceID, []string{dir})
 }
 
 func (a *App) SendPaths(deviceID string, paths []string) (*bridge.TransferRecord, error) {
-	return a.engine.SendFiles(a.ctx, deviceID, paths)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return nil, err
+	}
+	return eng.SendFiles(a.ctx, deviceID, paths)
 }
 
 func (a *App) SendText(deviceID, text string) (*bridge.TransferRecord, error) {
-	return a.engine.SendText(a.ctx, deviceID, text)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return nil, err
+	}
+	return eng.SendText(a.ctx, deviceID, text)
 }
 
 func (a *App) RespondIncomingTransfer(transferID string, accept bool, policy string) (*bridge.TransferRecord, error) {
-	return a.engine.RespondIncomingTransfer(transferID, accept, bridge.ConflictPolicy(policy))
+	eng, err := a.requireEngine()
+	if err != nil {
+		return nil, err
+	}
+	return eng.RespondIncomingTransfer(transferID, accept, bridge.ConflictPolicy(policy))
 }
 
 func (a *App) PauseTransfer(transferID string) error {
-	return a.engine.PauseTransfer(transferID)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return err
+	}
+	return eng.PauseTransfer(transferID)
 }
 
 func (a *App) ResumeTransfer(transferID string) error {
-	return a.engine.ResumeTransfer(transferID)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return err
+	}
+	return eng.ResumeTransfer(transferID)
 }
 
 func (a *App) CancelTransfer(transferID string) error {
-	return a.engine.CancelTransfer(a.ctx, transferID)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return err
+	}
+	return eng.CancelTransfer(a.ctx, transferID)
 }
 
 func (a *App) ListTransfers(query string, limit int) ([]bridge.TransferRecord, error) {
-	return a.engine.ListTransfers(query, limit)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return nil, err
+	}
+	return eng.ListTransfers(query, limit)
 }
 
 func (a *App) PushClipboard(deviceID, content string) (bridge.ClipboardEntry, error) {
-	return a.engine.PushClipboard(a.ctx, deviceID, content, "")
+	eng, err := a.requireEngine()
+	if err != nil {
+		return bridge.ClipboardEntry{}, err
+	}
+	return eng.PushClipboard(a.ctx, deviceID, content, "")
 }
 
 func (a *App) SetClipboardPaused(paused bool) {
-	a.engine.SetClipboardPaused(paused)
+	if eng, err := a.requireEngine(); err == nil {
+		eng.SetClipboardPaused(paused)
+	}
 }
 
 func (a *App) IsClipboardPaused() bool {
-	return a.engine.IsClipboardPaused()
+	eng, err := a.requireEngine()
+	if err != nil {
+		return true
+	}
+	return eng.IsClipboardPaused()
 }
 
 func (a *App) ListClipboardHistory(limit int) ([]bridge.ClipboardEntry, error) {
-	return a.engine.ListClipboardHistory(limit)
+	eng, err := a.requireEngine()
+	if err != nil {
+		return nil, err
+	}
+	return eng.ListClipboardHistory(limit)
 }
 
 func (a *App) OpenTransferLocation(targetPath string) error {

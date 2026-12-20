@@ -22,6 +22,8 @@ import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 data class MobileShareLink(
     val id: String,
@@ -81,8 +83,10 @@ class WebShareServer(
         )
     }
 
-    private val executor = Executors.newCachedThreadPool()
+    private val executor = Executors.newFixedThreadPool(8)
     private val links = ConcurrentHashMap<String, InternalLink>()
+    private val pinAttempts = ConcurrentHashMap<String, MutableList<Long>>()
+    private val cookieSecret = ByteArray(32).also { SecureRandom().nextBytes(it) }
     private val lock = Any()
     private var serverSocket: ServerSocket? = null
     private var boundPort: Int = 0
@@ -235,6 +239,7 @@ class WebShareServer(
                 writeText(out, 404, "text/plain", "Not found")
                 return
             }
+            val remoteIp = s.inetAddress?.hostAddress ?: "unknown"
             val token = segs[1]
             val link = links[token]
             if (link == null || !link.isActive()) {
@@ -243,17 +248,37 @@ class WebShareServer(
                 return
             }
 
-            val suppliedPin = parseQueryParam(query, "pin")
-            val pinOk = link.pinHash.isEmpty() ||
-                MessageDigest.isEqual(
-                    BridgeIdentity.sha256Hex("bridge-pin|$token|$suppliedPin".toByteArray()).toByteArray(),
+            if (method == "POST" && segs.size == 3 && segs[2] == "auth") {
+                if (!allowPinAttempt(remoteIp)) {
+                    writeText(out, 429, "text/plain", "Too many PIN attempts; wait 60 seconds")
+                    return
+                }
+                val formBody = body.toString(Charsets.UTF_8)
+                val pin = parseQueryParam(formBody, "pin").trim()
+                val pinMatches = link.pinHash.isEmpty() || MessageDigest.isEqual(
+                    BridgeIdentity.sha256Hex("bridge-pin|$token|$pin".toByteArray()).toByteArray(),
                     link.pinHash.toByteArray(),
                 )
+                if (!pinMatches) {
+                    writeRedirect(out, "/s/${URLEncoder.encode(token, "UTF-8")}?err=1")
+                    return
+                }
+                val expSec = link.expiresAt / 1000L
+                val sig = signSession(token, expSec)
+                val cookieVal = "bridge_share_auth=$expSec.$sig; Path=/s/$token; HttpOnly; SameSite=Strict"
+                writeRedirect(out, "/s/${URLEncoder.encode(token, "UTF-8")}", cookieVal)
+                return
+            }
 
-            if (!pinOk) {
+            val authed = isPinAuthorized(headers["cookie"].orEmpty(), link)
+            if (!authed) {
+                val errBanner = if (parseQueryParam(query, "err") == "1") {
+                    "<p style='color:#D65A5A;font-size:12px;margin:0 0 8px'>Incorrect PIN. Please try again.</p>"
+                } else ""
                 val form = """
                     <p style='color:#999;font-size:13px'>Enter PIN to access "${escapeHtml(link.title)}".</p>
-                    <form method='get' action='/s/${escapeHtml(token)}'>
+                    $errBanner
+                    <form method='post' action='/s/${escapeHtml(token)}/auth'>
                       <input name='pin' type='password' placeholder='Access PIN' required autofocus
                         style='width:100%;padding:10px;background:#090909;color:#F5F5F5;border:1px solid #292929;border-radius:6px;margin-bottom:10px'/>
                       <button type='submit' style='width:100%;padding:10px;background:#F5F5F5;color:#090909;border:0;border-radius:6px;font-weight:600'>Unlock</button>
@@ -262,8 +287,6 @@ class WebShareServer(
                 writeHtml(out, 200, renderHtml("PIN Required", form))
                 return
             }
-
-            val pinSuffix = if (suppliedPin.isNotEmpty()) "?pin=${URLEncoder.encode(suppliedPin, "UTF-8")}" else ""
 
             if (method == "GET" && segs.size == 2) {
                 val devName = escapeHtml(repo.getSettings().deviceName)
@@ -274,13 +297,13 @@ class WebShareServer(
                         sb.append("<pre style='background:#090909;border:1px solid #292929;border-radius:6px;padding:12px;white-space:pre-wrap;word-break:break-word;font-size:12px'>${escapeHtml(link.textContent)}</pre>")
                     }
                     if (link.sourceUri != null) {
-                        sb.append("<a href='/s/${escapeHtml(token)}/file$pinSuffix' style='display:block;text-align:center;padding:10px;background:#F5F5F5;color:#090909;border-radius:6px;text-decoration:none;font-weight:600;font-size:13px;margin-top:12px'>Download ${escapeHtml(link.fileName)}</a>")
+                        sb.append("<a href='/s/${escapeHtml(token)}/file' style='display:block;text-align:center;padding:10px;background:#F5F5F5;color:#090909;border-radius:6px;text-decoration:none;font-weight:600;font-size:13px;margin-top:12px'>Download ${escapeHtml(link.fileName)}</a>")
                     }
                     writeHtml(out, 200, renderHtml(escapeHtml(link.title), sb.toString()))
                 } else {
                     val dropHtml = """
                         <p style='color:#999;font-size:13px'>Send a note or link directly to $devName's Bridge Inbox.</p>
-                        <form method='post' action='/s/${escapeHtml(token)}/note$pinSuffix'>
+                        <form method='post' action='/s/${escapeHtml(token)}/note'>
                           <textarea name='text' rows='4' required placeholder='Paste link or note...'
                             style='width:100%;padding:10px;background:#090909;color:#F5F5F5;border:1px solid #292929;border-radius:6px;margin-bottom:10px'></textarea>
                           <button type='submit' style='width:100%;padding:10px;background:#F5F5F5;color:#090909;border:0;border-radius:6px;font-weight:600'>Send to Inbox</button>
@@ -311,7 +334,10 @@ class WebShareServer(
                         append("Content-Type: application/octet-stream\r\n")
                         if (link.sizeBytes > 0) append("Content-Length: ${link.sizeBytes}\r\n")
                         append("Content-Disposition: attachment; filename*=UTF-8''$encName\r\n")
+                        append("Content-Security-Policy: default-src 'none'; sandbox\r\n")
                         append("X-Content-Type-Options: nosniff\r\n")
+                        append("X-Frame-Options: DENY\r\n")
+                        append("Referrer-Policy: no-referrer\r\n")
                         append("Connection: close\r\n\r\n")
                     }
                     out.write(hdr.toByteArray(Charsets.US_ASCII))
@@ -331,7 +357,16 @@ class WebShareServer(
                 val formBody = body.toString(Charsets.UTF_8)
                 val note = parseQueryParam(formBody, "text").trim()
                 if (note.isNotEmpty()) {
-                    link.usedCount++
+                    val allowed = synchronized(lock) {
+                        if (!link.isActive()) false else {
+                            link.usedCount++
+                            true
+                        }
+                    }
+                    if (!allowed) {
+                        writeText(out, 410, "text/plain", "Upload limit reached")
+                        return
+                    }
                     val title = note.lineSequence().firstOrNull { it.isNotBlank() }?.take(60) ?: "Browser Drop"
                     repo.createLocalInboxNote(title, note, listOf("browser-drop"), "Browser Drop")
                     writeHtml(out, 200, renderHtml("Delivered", "<p style='color:#2E9E6B;font-size:13px'>Saved to Bridge Inbox.</p>"))
@@ -359,6 +394,55 @@ class WebShareServer(
         </body></html>
     """.trimIndent()
 
+    private fun allowPinAttempt(remoteIp: String): Boolean {
+        val now = System.currentTimeMillis()
+        val cutoff = now - 60_000L
+        val bucket = pinAttempts.computeIfAbsent(remoteIp) { mutableListOf() }
+        synchronized(bucket) {
+            bucket.removeAll { it <= cutoff }
+            if (bucket.size >= 5) return false
+            bucket.add(now)
+            return true
+        }
+    }
+
+    private fun signSession(token: String, expSec: Long): String {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(cookieSecret, "HmacSHA256"))
+        return mac.doFinal("bridge-webshare-v1|$token|$expSec".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    private fun isPinAuthorized(cookieHeader: String, link: InternalLink): Boolean {
+        if (link.pinHash.isEmpty()) return true
+        val cookieVal = cookieHeader.split(';')
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("bridge_share_auth=") }
+            ?.removePrefix("bridge_share_auth=")
+            ?: return false
+        val parts = cookieVal.split('.', limit = 2)
+        if (parts.size != 2) return false
+        val expSec = parts[0].toLongOrNull() ?: return false
+        if (System.currentTimeMillis() / 1000L > expSec) return false
+        val expected = signSession(link.token, expSec)
+        return MessageDigest.isEqual(parts[1].toByteArray(Charsets.UTF_8), expected.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun writeRedirect(out: OutputStream, location: String, setCookie: String? = null) {
+        val hdr = buildString {
+            append("HTTP/1.1 303 See Other\r\n")
+            append("Location: $location\r\n")
+            if (setCookie != null) append("Set-Cookie: $setCookie\r\n")
+            append("X-Content-Type-Options: nosniff\r\n")
+            append("X-Frame-Options: DENY\r\n")
+            append("Referrer-Policy: no-referrer\r\n")
+            append("Content-Length: 0\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        out.write(hdr.toByteArray(Charsets.US_ASCII))
+        out.flush()
+    }
+
     private fun writeHtml(out: OutputStream, status: Int, html: String) =
         writeText(out, status, "text/html; charset=utf-8", html)
 
@@ -368,9 +452,15 @@ class WebShareServer(
             200 -> "OK"
             400 -> "Bad Request"
             410 -> "Gone"
+            429 -> "Too Many Requests"
             else -> "Not Found"
         }
-        val hdr = "HTTP/1.1 $status $reason\r\nContent-Type: $contentType\r\nContent-Length: ${bytes.size}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
+        val csp = if (contentType.startsWith("text/html")) {
+            "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'\r\n"
+        } else {
+            "Content-Security-Policy: default-src 'none'\r\n"
+        }
+        val hdr = "HTTP/1.1 $status $reason\r\nContent-Type: $contentType\r\nContent-Length: ${bytes.size}\r\n${csp}X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
         out.write(hdr.toByteArray(Charsets.US_ASCII))
         out.write(bytes)
         out.flush()

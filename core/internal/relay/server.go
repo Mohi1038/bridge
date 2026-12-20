@@ -18,7 +18,18 @@ import (
 	"github.com/google/uuid"
 )
 
-const maxClockSkew = 5 * time.Minute
+const (
+	maxClockSkew       = 5 * time.Minute
+	maxRelayAuthPerMin = 60
+	maxListeners       = 4096
+	maxPendingTunnels  = 1024
+	maxNonces          = 16384
+)
+
+var (
+	errRateLimited     = errors.New("too many relay authentication attempts")
+	errNonceLimit      = errors.New("relay nonce table at capacity")
+)
 
 type controlFrame struct {
 	Type         string `json:"type"` // "registered" | "ping" | "incoming"
@@ -56,18 +67,20 @@ type pendingTunnel struct {
 // It authenticates device public keys via ECDSA P-256 signatures and splices opaque end-to-end
 // TLS 1.3 mTLS byte streams between peers without terminating inner TLS or storing files.
 type Server struct {
-	mu        sync.RWMutex
-	listeners map[string]*controlSession
-	pending   map[string]*pendingTunnel
-	nonces    map[string]int64
+	mu          sync.RWMutex
+	listeners   map[string]*controlSession
+	pending     map[string]*pendingTunnel
+	nonces      map[string]int64
+	rateBuckets map[string][]int64
 }
 
 // NewServer creates a new zero-knowledge Relay Server handler.
 func NewServer() *Server {
 	return &Server{
-		listeners: make(map[string]*controlSession),
-		pending:   make(map[string]*pendingTunnel),
-		nonces:    make(map[string]int64),
+		listeners:   make(map[string]*controlSession),
+		pending:     make(map[string]*pendingTunnel),
+		nonces:      make(map[string]int64),
+		rateBuckets: make(map[string][]int64),
 	}
 }
 
@@ -95,7 +108,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.authenticateRequest(r, "presence", ""); err != nil {
-		writeRelayError(w, http.StatusUnauthorized, err.Error())
+		writeAuthError(w, err)
 		return
 	}
 	ids := strings.Split(r.URL.Query().Get("ids"), ",")
@@ -116,7 +129,15 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListen(w http.ResponseWriter, r *http.Request) {
 	deviceID, err := s.authenticateRequest(r, "listen", "")
 	if err != nil {
-		writeRelayError(w, http.StatusUnauthorized, err.Error())
+		writeAuthError(w, err)
+		return
+	}
+	s.mu.RLock()
+	_, alreadyListening := s.listeners[deviceID]
+	listenerCount := len(s.listeners)
+	s.mu.RUnlock()
+	if !alreadyListening && listenerCount >= maxListeners {
+		writeRelayError(w, http.StatusServiceUnavailable, "relay listener capacity reached")
 		return
 	}
 	conn, err := hijackUpgrade(w, "bridge-relay-control/1")
@@ -178,15 +199,20 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	callerID, err := s.authenticateRequest(r, "connect", targetID)
 	if err != nil {
-		writeRelayError(w, http.StatusUnauthorized, err.Error())
+		writeAuthError(w, err)
 		return
 	}
 
 	s.mu.RLock()
 	targetSess := s.listeners[targetID]
+	pendingCount := len(s.pending)
 	s.mu.RUnlock()
 	if targetSess == nil {
 		writeRelayError(w, http.StatusNotFound, "target device is not connected to relay")
+		return
+	}
+	if pendingCount >= maxPendingTunnels {
+		writeRelayError(w, http.StatusServiceUnavailable, "relay pending tunnel capacity reached")
 		return
 	}
 
@@ -242,7 +268,7 @@ func (s *Server) handleAccept(w http.ResponseWriter, r *http.Request) {
 	}
 	deviceID, err := s.authenticateRequest(r, "accept", sid)
 	if err != nil {
-		writeRelayError(w, http.StatusUnauthorized, err.Error())
+		writeAuthError(w, err)
 		return
 	}
 
@@ -265,7 +291,50 @@ func (s *Server) handleAccept(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) allowAuthAttempt(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil || host == "" {
+		host = remoteAddr
+	}
+	now := time.Now().UnixNano()
+	cutoff := now - time.Minute.Nanoseconds()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.rateBuckets) > 4096 {
+		for ip, ts := range s.rateBuckets {
+			kept := ts[:0]
+			for _, t := range ts {
+				if t > cutoff {
+					kept = append(kept, t)
+				}
+			}
+			if len(kept) == 0 {
+				delete(s.rateBuckets, ip)
+			} else {
+				s.rateBuckets[ip] = kept
+			}
+		}
+	}
+	prev := s.rateBuckets[host]
+	kept := prev[:0]
+	for _, ts := range prev {
+		if ts > cutoff {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= maxRelayAuthPerMin {
+		s.rateBuckets[host] = kept
+		return false
+	}
+	s.rateBuckets[host] = append(kept, now)
+	return true
+}
+
 func (s *Server) authenticateRequest(r *http.Request, expectedAction, expectedTarget string) (string, error) {
+	if !s.allowAuthAttempt(r.RemoteAddr) {
+		return "", errRateLimited
+	}
 	devID := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Bridge-Device-ID")))
 	pubB64 := strings.TrimSpace(r.Header.Get("X-Bridge-PubKey"))
 	tsStr := strings.TrimSpace(r.Header.Get("X-Bridge-Timestamp"))
@@ -301,13 +370,17 @@ func (s *Server) authenticateRequest(r *http.Request, expectedAction, expectedTa
 	now := time.Now().UnixMilli()
 	nonceKey := devID + ":" + nonce
 	s.mu.Lock()
-	if len(s.nonces) > 4096 {
+	if len(s.nonces) >= maxNonces/4 {
 		cutoff := now - maxClockSkew.Milliseconds()
 		for k, exp := range s.nonces {
 			if exp < cutoff {
 				delete(s.nonces, k)
 			}
 		}
+	}
+	if len(s.nonces) >= maxNonces {
+		s.mu.Unlock()
+		return "", errNonceLimit
 	}
 	if _, exists := s.nonces[nonceKey]; exists {
 		s.mu.Unlock()
@@ -317,6 +390,17 @@ func (s *Server) authenticateRequest(r *http.Request, expectedAction, expectedTa
 	s.mu.Unlock()
 
 	return devID, nil
+}
+
+func writeAuthError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errRateLimited):
+		writeRelayError(w, http.StatusTooManyRequests, err.Error())
+	case errors.Is(err, errNonceLimit):
+		writeRelayError(w, http.StatusServiceUnavailable, err.Error())
+	default:
+		writeRelayError(w, http.StatusUnauthorized, err.Error())
+	}
 }
 
 // CanonicalAuthMessage produces the canonical signed string for relay control/tunnel requests.

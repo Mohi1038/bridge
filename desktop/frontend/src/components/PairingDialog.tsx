@@ -95,12 +95,41 @@ export function PairingDialog({ open, onClose, onPaired, initialAddress = '' }: 
     try {
       const res = await bridgeApi.pairManual(manualAddr.trim(), pin.trim());
       setPairResult(res);
-      onPaired();
+      if (res.autoApproved) {
+        onPaired();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Manual pairing failed');
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleConfirmPendingSAS = async () => {
+    if (!pairResult?.sessionId) return;
+    setBusy(true);
+    setError('');
+    try {
+      await bridgeApi.confirmPendingPairing(pairResult.sessionId);
+      setPairResult({ ...pairResult, autoApproved: true });
+      onPaired();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to confirm pairing');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRejectPendingSAS = async () => {
+    if (pairResult?.sessionId) {
+      try {
+        await bridgeApi.rejectPendingPairing(pairResult.sessionId);
+      } catch {
+        // Ignore cleanup errors when cancelling.
+      }
+    }
+    setPairResult(null);
+    setError('');
   };
 
   return (
@@ -124,7 +153,7 @@ export function PairingDialog({ open, onClose, onPaired, initialAddress = '' }: 
             Pair a Device
           </h1>
           <p className="text-xs text-[var(--text-secondary)]">
-            Ed25519 identity + TLS 1.3 certificate pinning
+            ECDSA P-256 identity + TLS 1.3 certificate pinning
           </p>
         </div>
         <button
@@ -167,23 +196,57 @@ export function PairingDialog({ open, onClose, onPaired, initialAddress = '' }: 
       <div className="p-5">
         {pairResult ? (
           <div className="space-y-4 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4">
-            <div className="flex items-center gap-2 text-sm font-medium text-[var(--accent-success)]">
+            <div className={`flex items-center gap-2 text-sm font-medium ${pairResult.autoApproved ? 'text-[var(--accent-success)]' : 'text-[var(--text-primary)]'}`}>
               <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-              <span>Paired with {pairResult.name}</span>
+              <span>
+                {pairResult.autoApproved
+                  ? `Paired with ${pairResult.name}`
+                  : `Confirm SAS Code with ${pairResult.name}`}
+              </span>
             </div>
             <div className="space-y-1 text-xs text-[var(--text-secondary)]">
-              <p>Verification SAS code (confirm both devices match):</p>
+              <p>
+                {pairResult.autoApproved
+                  ? 'Verification SAS code (confirm both devices match):'
+                  : 'Verify this 6-digit code matches the screen on the other device before trusting it:'}
+              </p>
               <p className="mono tabular-nums text-2xl font-semibold tracking-widest text-[var(--text-primary)]">
                 {pairResult.sas.slice(0, 3)} {pairResult.sas.slice(3)}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="w-full rounded bg-[var(--text-primary)] px-3 py-2 text-xs font-semibold text-[var(--bg-canvas)] hover:opacity-90"
-            >
-              Done
-            </button>
+            {error && (
+              <p role="alert" className="text-xs text-[var(--accent-danger)]">
+                {error}
+              </p>
+            )}
+            {pairResult.autoApproved ? (
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-full rounded bg-[var(--text-primary)] px-3 py-2 text-xs font-semibold text-[var(--bg-canvas)] hover:opacity-90"
+              >
+                Done
+              </button>
+            ) : (
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleRejectPendingSAS}
+                  className="flex-1 rounded border border-[var(--border-subtle)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                >
+                  Reject / Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleConfirmPendingSAS}
+                  className="flex-1 rounded bg-[var(--text-primary)] px-3 py-2 text-xs font-semibold text-[var(--bg-canvas)] hover:opacity-90 disabled:opacity-50"
+                >
+                  {busy ? 'Trusting…' : 'Confirm SAS & Trust'}
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <>

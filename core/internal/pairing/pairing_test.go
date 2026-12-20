@@ -64,6 +64,13 @@ func TestPairingQRSASAndRateLimit(t *testing.T) {
 		t.Fatalf("ConfirmSession failed: %v", err)
 	}
 
+	// Spoofed DeviceID / PublicKeyB64 mismatch must be rejected
+	spoofReq := req
+	spoofReq.DeviceID = "0000000000000000000000000000000000000000000000000000000000000000"
+	if _, _, err := mgr.HandleIncomingRequest(spoofReq, "192.168.1.52", "MacBook", "darwin"); err == nil {
+		t.Fatalf("expected mismatched DeviceID/PublicKeyB64 to be rejected")
+	}
+
 	// Rate limiter
 	for i := 0; i < maxPairingAttempts; i++ {
 		if !mgr.AllowAttempt("10.0.0.9") {

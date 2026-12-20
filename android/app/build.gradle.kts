@@ -14,11 +14,16 @@ val releaseSigningConfigured = listOf(
     releaseKeyAlias,
     releaseKeyPassword,
 ).all { !it.isNullOrBlank() }
-val workflowRunNumber = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull?.toIntOrNull()
-val appVersionCode = workflowRunNumber?.plus(2) ?: 3
-val appVersionName = providers.environmentVariable("BRIDGE_RELEASE_VERSION").orNull
+val releaseVersionRaw = providers.environmentVariable("BRIDGE_RELEASE_VERSION").orNull
     ?.takeIf { it.startsWith("v") }
-    ?.removePrefix("v") ?: "0.2.1"
+    ?.removePrefix("v")
+val appVersionName = releaseVersionRaw?.takeIf { Regex("""^\d+\.\d+\.\d+$""").matches(it) } ?: "0.2.1"
+val appVersionCode = appVersionName.split('.').let { parts ->
+    val major = parts.getOrNull(0)?.toIntOrNull() ?: 0
+    val minor = parts.getOrNull(1)?.toIntOrNull() ?: 2
+    val patch = parts.getOrNull(2)?.toIntOrNull() ?: 1
+    major * 100_000 + minor * 1_000 + patch * 10
+}
 
 if (gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) } && !releaseSigningConfigured) {
     throw GradleException("Android release builds require BRIDGE_ANDROID_KEYSTORE_FILE, BRIDGE_ANDROID_STORE_PASSWORD, BRIDGE_ANDROID_KEY_ALIAS, and BRIDGE_ANDROID_KEY_PASSWORD.")
@@ -57,7 +62,7 @@ android {
         release {
             signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
 
@@ -113,4 +118,6 @@ dependencies {
     // on-device via Google Play services; OCR uses the bundled (offline) ML Kit Latin model.
     implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0-beta1")
     implementation("com.google.mlkit:text-recognition:16.0.1")
+
+    testImplementation("junit:junit:4.13.2")
 }

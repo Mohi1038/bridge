@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"log"
@@ -34,6 +35,9 @@ func main() {
 			Addr:              *relayServerAddr,
 			Handler:           relay.NewServer().Handler(),
 			ReadHeaderTimeout: 10 * time.Second,
+			TLSConfig: &tls.Config{
+				MinVersion: tls.VersionTLS13,
+			},
 		}
 		go func() {
 			<-ctx.Done()

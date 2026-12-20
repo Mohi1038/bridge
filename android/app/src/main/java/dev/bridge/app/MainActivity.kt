@@ -1880,6 +1880,7 @@ private fun PairDeviceModal(
     var pinInput by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf("") }
     var pairedInfo by remember { mutableStateOf<Pair<TrustedDevice, String>?>(null) }
+    var pendingManualPair by remember { mutableStateOf<Pair<TrustedDevice, String>?>(null) }
     var busy by remember { mutableStateOf(false) }
 
     val qrData = remember(mode) {
@@ -1909,9 +1910,34 @@ private fun PairDeviceModal(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val success = pairedInfo
+                val pending = pendingManualPair
                 if (success != null) {
                     Text("Paired with ${success.first.name}", color = BridgeColors.Success, fontWeight = FontWeight.SemiBold)
                     Text("SAS Verification Code: ${success.second.take(3)} ${success.second.drop(3)}", fontFamily = FontFamily.Monospace, fontSize = 18.sp, color = BridgeColors.TextPrimary)
+                } else if (pending != null) {
+                    Text("Confirm SAS with ${pending.first.name}", color = BridgeColors.TextPrimary, fontWeight = FontWeight.SemiBold)
+                    Text("Verify this 6-digit code matches the other device before trusting it:", fontSize = 12.sp, color = BridgeColors.TextSecondary)
+                    Text("${pending.second.take(3)} ${pending.second.drop(3)}", fontFamily = FontFamily.Monospace, fontSize = 22.sp, color = BridgeColors.TextPrimary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { pendingManualPair = null },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Cancel", color = BridgeColors.TextSecondary)
+                        }
+                        Button(
+                            onClick = {
+                                client.confirmManualPair(pending.first)
+                                pairedInfo = pending
+                                pendingManualPair = null
+                                onPaired(pending.first, pending.second)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Trust Device")
+                        }
+                    }
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("Scan QR", "Show QR", "Manual IP").forEachIndexed { idx, label ->
@@ -2019,10 +2045,15 @@ private fun PairDeviceModal(
                                     errorMsg = ""
                                     scope.launch(Dispatchers.IO) {
                                         runCatching { client.pairManual(addrInput, pinInput) }
-                                            .onSuccess { res ->
+                                            .onSuccess { outcome ->
                                                 withContext(Dispatchers.Main) {
-                                                    pairedInfo = res
-                                                    onPaired(res.first, res.second)
+                                                    val pair = outcome.device to outcome.sas
+                                                    if (outcome.autoApproved) {
+                                                        pairedInfo = pair
+                                                        onPaired(outcome.device, outcome.sas)
+                                                    } else {
+                                                        pendingManualPair = pair
+                                                    }
                                                     busy = false
                                                 }
                                             }

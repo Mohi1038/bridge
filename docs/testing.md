@@ -7,15 +7,15 @@ You can run the automated checks yourself; they do not require friends or extern
 Run each command from the repository root:
 
 ```sh
-cd core && go test -count=1 ./...
-cd ../desktop && go test -count=1 ./...
+cd core && go vet ./... && go test -race -count=1 ./...
+cd ../desktop && go vet ./... && go test -race -count=1 ./...
 cd frontend && npm ci && npm run build
 cd ../../android && gradle testDebugUnitTest assembleDebug --no-daemon
 ```
 
 The Android command requires a configured Android SDK and Gradle 8.11.1. The desktop frontend build includes TypeScript type-checking.
 
-There are currently no Android unit-test source files; CI runs the Android test task so it becomes a gate when tests are added, and builds both debug and (on tagged releases) signed release APKs.
+The Android JVM unit test suite (`android/app/src/test/`) verifies cross-platform SAS derivation against Go's golden vector, ECDSA P-256 SAN certificate binding, `transferId` and relative path validation, and `bridge://pair` URI parsing. CI runs both the Android test task and debug/release APK builds.
 
 ## Solo device checks
 

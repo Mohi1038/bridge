@@ -48,6 +48,13 @@ func TestDeriveSASSymmetry(t *testing.T) {
 	if sas1 != sas2 || len(sas1) != 6 {
 		t.Fatalf("expected identical 6-digit SAS, got %q and %q", sas1, sas2)
 	}
+	vec, err := DeriveSAS("aaaa", "bbbb", "nonce1", "nonce2")
+	if err != nil {
+		t.Fatalf("DeriveSAS golden vector failed: %v", err)
+	}
+	if vec != "775238" {
+		t.Fatalf("golden SAS vector mismatch: got %q want %q", vec, "775238")
+	}
 }
 
 func TestMutualTLS13Pinning(t *testing.T) {

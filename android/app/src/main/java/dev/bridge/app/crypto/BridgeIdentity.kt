@@ -1,7 +1,6 @@
 package dev.bridge.app.crypto
 
 import android.content.Context
-import android.util.Base64
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x509.Extension
 import org.bouncycastle.asn1.x509.GeneralName
@@ -24,6 +23,7 @@ import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
+import java.util.Base64
 import java.util.Date
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -78,7 +78,7 @@ class BridgeIdentity private constructor(
 
             val spkiDER = kp.public.encoded
             val deviceId = sha256Hex(spkiDER)
-            val pubB64 = Base64.encodeToString(spkiDER, Base64.NO_WRAP)
+            val pubB64 = Base64.getEncoder().encodeToString(spkiDER)
 
             val minRemainingMs = 15L * 86_400_000L
             val existingCert = if (certFile.exists()) {
@@ -116,7 +116,7 @@ class BridgeIdentity private constructor(
             return VerifiedPeerCert(
                 deviceId = expectedId,
                 certSha256 = sha256Hex(cert.encoded),
-                publicKeyB64 = Base64.encodeToString(spkiDER, Base64.NO_WRAP),
+                publicKeyB64 = Base64.getEncoder().encodeToString(spkiDER),
             )
         }
 

@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -277,13 +278,15 @@ func (s *Service) ListLinks() []ShareLink {
 	s.mu.Unlock()
 
 	// Sort newest first.
-	for i := 0; i < len(out); i++ {
-		for j := i + 1; j < len(out); j++ {
-			if out[j].CreatedAt > out[i].CreatedAt {
-				out[i], out[j] = out[j], out[i]
-			}
+	slices.SortFunc(out, func(a, b ShareLink) int {
+		if a.CreatedAt > b.CreatedAt {
+			return -1
 		}
-	}
+		if a.CreatedAt < b.CreatedAt {
+			return 1
+		}
+		return 0
+	})
 	return out
 }
 
@@ -382,11 +385,13 @@ func (s *Service) runJanitor(stop <-chan struct{}) {
 		case <-stop:
 			return
 		case <-ticker.C:
-			now := time.Now().UnixMilli()
+			now := time.Now()
 			s.mu.Lock()
+			s.pruneStaleLocked(now)
+			nowMs := now.UnixMilli()
 			anyActive := false
 			for _, l := range s.linksByID {
-				if l.IsActive(now) {
+				if l.IsActive(nowMs) {
 					anyActive = true
 					break
 				}
@@ -397,6 +402,32 @@ func (s *Service) runJanitor(stop <-chan struct{}) {
 				return
 			}
 			s.mu.Unlock()
+		}
+	}
+}
+
+func (s *Service) pruneStaleLocked(now time.Time) {
+	attemptCutoff := now.Add(-1 * time.Minute)
+	for host, prev := range s.pinAttempts {
+		kept := prev[:0]
+		for _, ts := range prev {
+			if ts.After(attemptCutoff) {
+				kept = append(kept, ts)
+			}
+		}
+		if len(kept) == 0 {
+			delete(s.pinAttempts, host)
+		} else {
+			s.pinAttempts[host] = kept
+		}
+	}
+
+	linkCutoffMs := now.Add(-1 * time.Hour).UnixMilli()
+	nowMs := now.UnixMilli()
+	for id, l := range s.linksByID {
+		if !l.IsActive(nowMs) && (l.ExpiresAt <= linkCutoffMs || (l.Revoked && l.CreatedAt <= linkCutoffMs)) {
+			delete(s.linksByID, id)
+			delete(s.linksByToken, l.Token)
 		}
 	}
 }

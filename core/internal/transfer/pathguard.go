@@ -8,6 +8,22 @@ import (
 	"strings"
 )
 
+// ValidateTransferID ensures a transfer identifier is safe for use as a single path
+// component inside staging directories (8-64 chars from [A-Za-z0-9_-]).
+func ValidateTransferID(id string) error {
+	if len(id) < 8 || len(id) > 64 {
+		return errors.New("transfer ID length must be between 8 and 64 characters")
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '-' && c != '_' {
+			return errors.New("transfer ID contains invalid characters")
+		}
+	}
+	return nil
+}
+
 var windowsReservedNames = map[string]struct{}{
 	"CON": {}, "PRN": {}, "AUX": {}, "NUL": {},
 	"COM1": {}, "COM2": {}, "COM3": {}, "COM4": {}, "COM5": {}, "COM6": {}, "COM7": {}, "COM8": {}, "COM9": {},

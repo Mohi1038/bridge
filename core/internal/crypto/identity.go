@@ -231,6 +231,7 @@ func (id *Identity) ServerTLSConfig() *tls.Config {
 		Certificates: []tls.Certificate{id.TLSCert},
 		ClientAuth:   tls.RequestClientCert,
 		CurvePreferences: []tls.CurveID{
+			tls.X25519MLKEM768,
 			tls.X25519,
 			tls.CurveP256,
 		},
@@ -249,6 +250,7 @@ func (id *Identity) ClientTLSConfig(expectedDeviceID, expectedCertSHA256 string)
 		Certificates:       []tls.Certificate{cert},
 		InsecureSkipVerify: true, // Pin verified in VerifyPeerCertificate below.
 		CurvePreferences: []tls.CurveID{
+			tls.X25519MLKEM768,
 			tls.X25519,
 			tls.CurveP256,
 		},

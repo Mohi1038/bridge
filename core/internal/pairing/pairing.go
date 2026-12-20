@@ -2,6 +2,7 @@ package pairing
 
 import (
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -215,6 +216,10 @@ func (m *Manager) HandleIncomingRequest(req PairRequest, remoteIP, localName, lo
 	if req.DeviceID == "" || req.PublicKeyB64 == "" || req.CertSHA256 == "" || req.Nonce == "" {
 		return PairResponse{}, nil, errors.New("missing required pairing fields")
 	}
+	rawPub, err := base64.StdEncoding.DecodeString(req.PublicKeyB64)
+	if err != nil || crypto.FingerprintHexDER(rawPub) != strings.ToLower(req.DeviceID) {
+		return PairResponse{}, nil, errors.New("public key does not match claimed device ID")
+	}
 
 	localNonce, err := crypto.RandomNonceHex(16)
 	if err != nil {
@@ -296,6 +301,30 @@ func (m *Manager) HandleIncomingRequest(req PairRequest, remoteIP, localName, lo
 		AutoApproved: autoApproved,
 		SessionID:    sessionID,
 	}, sess, nil
+}
+
+// RegisterPendingSession stores an initiator-side unpinned pairing session awaiting local SAS confirmation.
+func (m *Manager) RegisterPendingSession(peer storage.TrustedDevice, sas, localNonce, peerNonce string) (*PendingSession, error) {
+	sessionID, err := crypto.RandomNonceHex(12)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UnixMilli()
+	sess := &PendingSession{
+		SessionID:  sessionID,
+		Peer:       peer,
+		SAS:        sas,
+		PeerNonce:  peerNonce,
+		LocalNonce: localNonce,
+		CreatedAt:  now,
+		ExpiresAt:  time.Now().Add(pairingTokenTTL).UnixMilli(),
+		Confirmed:  false,
+	}
+	m.mu.Lock()
+	m.pruneExpiredLocked()
+	m.sessions[sessionID] = sess
+	m.mu.Unlock()
+	return sess, nil
 }
 
 // ConfirmSession approves a pending SAS pairing session and saves the peer to SQLite.

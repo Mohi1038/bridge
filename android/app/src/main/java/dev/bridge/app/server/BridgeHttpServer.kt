@@ -13,6 +13,7 @@ import dev.bridge.app.data.TransferItemState
 import dev.bridge.app.data.TransferRecord
 import dev.bridge.app.data.TrustedDevice
 import dev.bridge.app.service.BridgeTransferService
+import dev.bridge.app.transfer.ProtocolValidation
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -28,6 +29,7 @@ import java.security.cert.X509Certificate
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 
@@ -42,7 +44,8 @@ class BridgeHttpServer(
     private val onIncomingApproval: (TransferRecord) -> Unit,
     private val onClipboardReceived: (ClipboardItem) -> Unit,
 ) {
-    private val executor = Executors.newCachedThreadPool()
+    private val executor = Executors.newFixedThreadPool(16)
+    private val chunkSemaphore = Semaphore(4)
     private val activeTokens = ConcurrentHashMap<String, Long>()
     private val pairRateBuckets = ConcurrentHashMap<String, MutableList<Long>>()
     private var serverSocket: SSLServerSocket? = null
@@ -299,12 +302,18 @@ class BridgeHttpServer(
         val qrToken = body.optString("qrToken")
         val port = body.optInt("port", 53317)
 
-        if (peerCert != null) {
-            val verified = BridgeIdentity.extractPeerIdentity(peerCert)
-            if (verified == null || verified.deviceId != devId || !verified.certSha256.equals(certHash, ignoreCase = true)) {
-                writeJson(out, 401, JSONObject().put("error", "identity mismatch with TLS cert"))
-                return
-            }
+        if (peerCert == null) {
+            writeJson(out, 401, JSONObject().put("error", "client TLS certificate required for pairing"))
+            return
+        }
+        val verified = BridgeIdentity.extractPeerIdentity(peerCert)
+        if (verified == null ||
+            verified.deviceId != devId.lowercase() ||
+            !verified.certSha256.equals(certHash, ignoreCase = true) ||
+            verified.publicKeyB64 != pubB64
+        ) {
+            writeJson(out, 401, JSONObject().put("error", "identity mismatch with TLS cert"))
+            return
         }
 
         var autoApproved = false
@@ -370,6 +379,10 @@ class BridgeHttpServer(
             return
         }
         val transferId = body.optString("transferId")
+        if (!ProtocolValidation.isValidTransferId(transferId)) {
+            writeJson(out, 400, JSONObject().put("error", "invalid transferId"))
+            return
+        }
         val existing = repo.getTransfer(transferId)
         if (existing != null) {
             if (existing.peerDeviceId != peer.deviceId) {
@@ -390,7 +403,7 @@ class BridgeHttpServer(
 
         for (i in 0 until itemsArr.length()) {
             val o = itemsArr.getJSONObject(i)
-            val safeRel = sanitizeRelativePath(o.optString("relPath"))
+            val safeRel = ProtocolValidation.sanitizeRelativePath(o.optString("relPath"))
             if (safeRel == null) {
                 writeJson(out, 400, JSONObject().put("error", "unsafe relative path"))
                 return
@@ -444,6 +457,10 @@ class BridgeHttpServer(
     }
 
     private fun handleTransferStatus(id: String, peer: TrustedDevice, out: OutputStream) {
+        if (!ProtocolValidation.isValidTransferId(id)) {
+            writeJson(out, 400, JSONObject().put("error", "invalid transferId"))
+            return
+        }
         val tr = repo.getTransfer(id)
         if (tr == null) {
             writeJson(out, 404, JSONObject().put("error", "transfer not found"))
@@ -471,6 +488,10 @@ class BridgeHttpServer(
         peer: TrustedDevice,
         out: OutputStream,
     ) {
+        if (!ProtocolValidation.isValidTransferId(transferId)) {
+            writeJson(out, 400, JSONObject().put("error", "invalid transferId"))
+            return
+        }
         val tr = repo.getTransfer(transferId)
         if (tr == null) {
             writeJson(out, 404, JSONObject().put("error", "transfer not found"))
@@ -494,15 +515,20 @@ class BridgeHttpServer(
             return
         }
         val expectedHash = req.headers["x-chunk-sha256"]?.lowercase().orEmpty()
-        val actualHash = BridgeIdentity.sha256Hex(req.body)
-        if (expectedHash.isNotBlank() && expectedHash != actualHash) {
-            writeJson(out, 422, JSONObject().put("error", "chunk sha256 mismatch"))
-            return
-        }
+        chunkSemaphore.acquire()
+        try {
+            val actualHash = BridgeIdentity.sha256Hex(req.body)
+            if (expectedHash.isNotBlank() && expectedHash != actualHash) {
+                writeJson(out, 422, JSONObject().put("error", "chunk sha256 mismatch"))
+                return
+            }
 
-        RandomAccessFile(File(item.stagingPath), "rw").use { raf ->
-            raf.seek(chunkIndex.toLong() * item.chunkSize)
-            raf.write(req.body)
+            RandomAccessFile(File(item.stagingPath), "rw").use { raf ->
+                raf.seek(chunkIndex.toLong() * item.chunkSize)
+                raf.write(req.body)
+            }
+        } finally {
+            chunkSemaphore.release()
         }
         val newlyAdded = item.receivedChunks.add(chunkIndex)
         val delta = if (newlyAdded) req.body.size.toLong() else 0L
@@ -519,9 +545,31 @@ class BridgeHttpServer(
     }
 
     private fun handleCommit(transferId: String, peer: TrustedDevice, out: OutputStream) {
+        if (!ProtocolValidation.isValidTransferId(transferId)) {
+            writeJson(out, 400, JSONObject().put("error", "invalid transferId"))
+            return
+        }
         val tr = repo.getTransfer(transferId)
         if (tr == null || tr.peerDeviceId != peer.deviceId) {
             writeJson(out, 404, JSONObject().put("error", "transfer not found"))
+            return
+        }
+        if (tr.status == "completed") {
+            val savedPaths = JSONArray()
+            tr.items.forEach { if (it.finalPath.isNotBlank()) savedPaths.put(it.finalPath) }
+            writeJson(
+                out,
+                200,
+                JSONObject().apply {
+                    put("transferId", tr.id)
+                    put("status", "completed")
+                    put("savedPaths", savedPaths)
+                }
+            )
+            return
+        }
+        if (tr.status != "in_progress") {
+            writeJson(out, 409, JSONObject().put("error", "transfer cannot be committed in status: ${tr.status}"))
             return
         }
         val savedPaths = JSONArray()
@@ -569,6 +617,10 @@ class BridgeHttpServer(
     }
 
     private fun handleCancel(transferId: String, peer: TrustedDevice, out: OutputStream) {
+        if (!ProtocolValidation.isValidTransferId(transferId)) {
+            writeJson(out, 400, JSONObject().put("error", "invalid transferId"))
+            return
+        }
         val tr = repo.getTransfer(transferId)
         if (tr != null && tr.peerDeviceId == peer.deviceId) {
             repo.upsertTransfer(tr.copy(status = "cancelled", errorMsg = "Cancelled by peer"))
@@ -761,15 +813,6 @@ class BridgeHttpServer(
             put("status", tr.status)
             put("items", arr)
         }
-    }
-
-    private fun sanitizeRelativePath(raw: String): String? {
-        if (raw.isBlank() || raw.contains('\u0000')) return null
-        val norm = raw.replace('\\', '/')
-        if (norm.startsWith("/") || (norm.length >= 2 && norm[1] == ':')) return null
-        val clean = norm.split('/').filter { it.isNotEmpty() && it != "." }
-        if (clean.isEmpty() || clean.any { it == ".." }) return null
-        return clean.joinToString("/")
     }
 
     private fun fileSha256(file: File): String {

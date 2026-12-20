@@ -9,10 +9,10 @@
 ## 1. Device Identity & TLS Binding
 
 Every Bridge node holds a persistent keypair `(pk_id, sk_id)`:
-- **Desktop / Go Core:** **Ed25519** keypair; **Android:** hardware/platform **ECDSA P-256** keypair (`X509` SubjectPublicKeyInfo DER).
+- **All Platforms (Go Core & Android):** **ECDSA P-256** keypair (`X509` SubjectPublicKeyInfo DER).
 - **Device ID:** `hex(SHA-256(pk_id))` (64-character lowercase hex).
 - **Certificate Binding:** Each node presents an X.509 certificate whose Subject Public Key is `pk_id` and whose Subject Alternative Name (SAN) contains `URI:bridge://<deviceId>`.
-- **Mutual Authentication (mTLS):** All transfer, status, and clipboard endpoints require a client certificate verified against the node's local `trusted_devices` store (`deviceId`, `certSha256`, `revoked == 0`).
+- **Mutual Authentication (mTLS):** All transfer, status, and clipboard endpoints require a client certificate verified against the node's local `trusted_devices` store (`deviceId` SPKI pin, `revoked == 0`), seamlessly surviving routine leaf certificate renewals. `POST /v1/pair/request` also requires a valid client certificate matching the claimed identity.
 
 ---
 
@@ -33,7 +33,7 @@ No sensitive keys, clipboard payloads, or file metadata are broadcast over mDNS.
 
 ### 3.1 Out-of-Band QR URI
 ```text
-bridge://pair?v=1&id=<deviceId>&name=<alias>&os=<os>&pk=<base64_ed25519>&cert=<cert_sha256>&ep=<ip1:port,ip2:port>&nonce=<128bit_hex>&exp=<unix_sec>
+bridge://pair?v=1&id=<deviceId>&name=<alias>&os=<os>&pk=<base64_spki_p256>&cert=<cert_sha256>&ep=<ip1:port,ip2:port>&nonce=<128bit_hex>&exp=<unix_sec>
 ```
 - The `nonce` is **single-use** and expires in **300 seconds**.
 - The initiator connects over TLS 1.3 pinning both `deviceId` and `certSha256`, then calls `POST /v1/pair/request` with `qrToken`.
