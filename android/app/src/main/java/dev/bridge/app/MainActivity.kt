@@ -63,6 +63,10 @@ import dev.bridge.app.server.WebShareServer
 import dev.bridge.app.service.BridgeQuickTileService
 import dev.bridge.app.service.BridgeTransferService
 import dev.bridge.app.transfer.BridgeClient
+import dev.bridge.app.transfer.ProtocolValidation
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
 import dev.bridge.app.ui.FileOpener
 import dev.bridge.app.ui.MobileRemoteBrowseDialog
 import dev.bridge.app.ui.MobileWebShareDialog
@@ -2220,6 +2224,108 @@ private fun SettingsModal(
                         }
                     }
                     Text("ECDSA P-256 Fingerprint:\n${identity.shortFingerprint()}", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = BridgeColors.TextSecondary)
+                    val ctx = LocalContext.current
+                    val scope = rememberCoroutineScope()
+                    val currentVersion = remember(ctx) {
+                        runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "0.2.2"
+                    }
+                    var checkingUpdate by remember { mutableStateOf(false) }
+                    var updateStatus by remember { mutableStateOf("") }
+                    var updateUrl by remember { mutableStateOf<String?>(null) }
+                    Surface(
+                        color = BridgeColors.Background,
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, BridgeColors.Border),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Bridge v$currentVersion", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = BridgeColors.TextPrimary)
+                                    Text("Checks GitHub Releases only when tapped", fontSize = 10.sp, color = BridgeColors.TextSecondary)
+                                }
+                                OutlinedButton(
+                                    enabled = !checkingUpdate,
+                                    onClick = {
+                                        checkingUpdate = true
+                                        updateStatus = ""
+                                        updateUrl = null
+                                        scope.launch(Dispatchers.IO) {
+                                            val result = runCatching {
+                                                val http = OkHttpClient.Builder()
+                                                    .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                                                    .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                                                    .build()
+                                                val req = Request.Builder()
+                                                    .url("https://api.github.com/repos/Mohi1038/bridge/releases/latest")
+                                                    .header("Accept", "application/vnd.github+json")
+                                                    .header("User-Agent", "Bridge-Android/$currentVersion")
+                                                    .build()
+                                                http.newCall(req).execute().use { resp ->
+                                                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                                                    val body = resp.body?.string().orEmpty()
+                                                    val json = JSONObject(body)
+                                                    val tag = json.optString("tag_name")
+                                                    val url = ProtocolValidation.safeReleaseUrl(json.optString("html_url"))
+                                                    Triple(tag, url, ProtocolValidation.isNewerVersion(currentVersion, tag))
+                                                }
+                                            }
+                                            withContext(Dispatchers.Main) {
+                                                checkingUpdate = false
+                                                result.onSuccess { (tag, url, isNewer) ->
+                                                    if (isNewer) {
+                                                        updateStatus = "$tag is available"
+                                                        updateUrl = url
+                                                    } else {
+                                                        updateStatus = "You're on the latest release (v$currentVersion)."
+                                                    }
+                                                }.onFailure { err ->
+                                                    updateStatus = "Update check failed: ${err.message ?: "network error"}"
+                                                }
+                                            }
+                                        }
+                                    },
+                                    border = BorderStroke(1.dp, BridgeColors.Border),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Text(if (checkingUpdate) "Checking…" else "Check", fontSize = 11.sp, color = BridgeColors.TextPrimary)
+                                }
+                            }
+                            if (updateStatus.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        updateStatus,
+                                        fontSize = 11.sp,
+                                        color = if (updateUrl != null) BridgeColors.Warning else BridgeColors.TextSecondary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    val targetUrl = updateUrl
+                                    if (targetUrl != null) {
+                                        TextButton(
+                                            onClick = {
+                                                runCatching {
+                                                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
+                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    })
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                        ) {
+                                            Text("Open", fontSize = 11.sp, color = BridgeColors.TextPrimary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             } else if (tab == 1) {
                 var rName by remember { mutableStateOf("") }

@@ -308,6 +308,14 @@ func (a *App) GetRelayStatus() (bridge.RelayStatus, error) {
 	return eng.GetRelayStatus(), nil
 }
 
+func (a *App) CheckForUpdates() (UpdateCheckResult, error) {
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return checkLatestGitHubRelease(ctx, latestReleaseAPI, appVersion)
+}
+
 func (a *App) OpenSafeURL(rawURL string) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {

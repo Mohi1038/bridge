@@ -38,6 +38,11 @@ If you love **LocalSend** or **KDE Connect** and want more than one-off file dro
 
 ## Downloads
 
+**Quick install:**
+- **macOS (Homebrew):** `brew tap Mohi1038/tap && brew install --cask bridge`
+- **Android (Obtainium auto-updates):** import [`docs/bridge-obtainium.json`](docs/bridge-obtainium.json) in [Obtainium](https://github.com/ImranR98/Obtainium)
+- **Headless / Docker (`amd64` + `arm64`):** `ghcr.io/mohi1038/bridge:latest`
+
 The `v0.2.2` release publishes these assets to the [**Releases**](https://github.com/Mohi1038/bridge/releases/latest) page:
 
 | Platform | Artifact | Notes |
@@ -116,6 +121,7 @@ flowchart LR
 - [`docs/threat-model.md`](docs/threat-model.md) — Threat model, cryptographic design, zero-knowledge relay guarantees, path-traversal containment, and clipboard protections.
 - [`CHANGELOG.md`](CHANGELOG.md) — Release history and upgrade notes.
 - [`SECURITY.md`](SECURITY.md) — Supported versions and private vulnerability reporting guidance.
+- [GitHub Discussions](https://github.com/Mohi1038/bridge/discussions) — Questions, setups (Tailscale, Docker, relay), and community feedback.
 
 ---
 

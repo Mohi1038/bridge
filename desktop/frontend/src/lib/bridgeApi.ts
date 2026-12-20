@@ -25,6 +25,7 @@ import type {
   ShareLink,
   TransferRecord,
   TrustedDevice,
+  UpdateCheckResult,
 } from '../types';
 
 declare global {
@@ -131,6 +132,7 @@ export const bridgeApi = {
     invoke<InboxItem>('PullPeerFile', deviceId, folderId, relPath),
   getExtensionConfig: () => invoke<ExtensionConfig>('GetExtensionConfig'),
   rotateExtensionToken: () => invoke<ExtensionConfig>('RotateExtensionToken'),
+  checkForUpdates: () => invoke<UpdateCheckResult>('CheckForUpdates'),
   openSafeURL: (rawUrl: string) => invoke<void>('OpenSafeURL', rawUrl),
   openTransferLocation: (targetPath: string) => invoke<void>('OpenTransferLocation', targetPath),
 };

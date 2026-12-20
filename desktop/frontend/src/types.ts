@@ -363,3 +363,11 @@ export interface ExtensionConfig {
   token: string;
   running: boolean;
 }
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseUrl: string;
+  publishedAt: string;
+}

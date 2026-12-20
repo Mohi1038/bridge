@@ -123,6 +123,26 @@ class ProtocolAndCryptoTest {
         assertThrowsIllegalArg { ProtocolValidation.parseQrUri("bridge://pair?v=1&id=onlyid", nowEpochSec = 1000L) }
     }
 
+    @Test
+    fun semverUpdateComparisonAndReleaseUrlValidation() {
+        assertTrue(ProtocolValidation.isNewerVersion("0.2.2", "v0.2.3"))
+        assertTrue(ProtocolValidation.isNewerVersion("0.2.2", "v0.3.0"))
+        assertTrue(ProtocolValidation.isNewerVersion("0.2.2", "v1.0.0"))
+        assertTrue(ProtocolValidation.isNewerVersion("0.2.2", "v0.2.3-rc1"))
+        assertFalse(ProtocolValidation.isNewerVersion("0.2.2", "v0.2.2"))
+        assertFalse(ProtocolValidation.isNewerVersion("0.2.2", "v0.2.1"))
+        assertFalse(ProtocolValidation.isNewerVersion("0.2.2", "invalid"))
+
+        assertEquals(
+            "https://github.com/Mohi1038/bridge/releases/tag/v0.3.0",
+            ProtocolValidation.safeReleaseUrl("https://github.com/Mohi1038/bridge/releases/tag/v0.3.0"),
+        )
+        assertEquals(
+            "https://github.com/Mohi1038/bridge/releases/latest",
+            ProtocolValidation.safeReleaseUrl("https://evil.example/apk"),
+        )
+    }
+
     private fun buildSelfSignedCert(
         pub: java.security.PublicKey,
         signerPriv: java.security.PrivateKey,

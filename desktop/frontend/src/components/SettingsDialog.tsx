@@ -1,8 +1,16 @@
 import { useEffect, useId, useState } from 'react';
-import { Check, Copy, FolderOpen, RefreshCw, Shield, X } from 'lucide-react';
+import { Check, Copy, ExternalLink, FolderOpen, RefreshCw, Shield, X } from 'lucide-react';
 import { bridgeApi, isWailsRuntime } from '../lib/bridgeApi';
 import { formatRelativeTime } from '../lib/format';
-import type { AuditLogEntry, ConflictPolicy, ExtensionConfig, LocalIdentityInfo, RelayStatus, Settings } from '../types';
+import type {
+  AuditLogEntry,
+  ConflictPolicy,
+  ExtensionConfig,
+  LocalIdentityInfo,
+  RelayStatus,
+  Settings,
+  UpdateCheckResult,
+} from '../types';
 
 interface SettingsDialogProps {
   open: boolean;
@@ -38,6 +46,9 @@ export function SettingsDialog({
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [extConfig, setExtConfig] = useState<ExtensionConfig | null>(null);
   const [extCopied, setExtCopied] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [updateError, setUpdateError] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -411,6 +422,61 @@ export function SettingsDialog({
               <p className="mono truncate">Cert Pin: {identity.certSha256}</p>
             </div>
           )}
+
+          <div className="space-y-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="font-medium text-[var(--text-primary)]">
+                  Version &amp; Updates (Opt-In)
+                </div>
+                <div className="text-[11px] text-[var(--text-secondary)]">
+                  Bridge v0.2.2 · Checks GitHub Releases only when you click
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={checkingUpdate}
+                onClick={async () => {
+                  setCheckingUpdate(true);
+                  setUpdateError('');
+                  try {
+                    const res = await bridgeApi.checkForUpdates();
+                    setUpdateResult(res);
+                  } catch (err) {
+                    setUpdateError(err instanceof Error ? err.message : 'Unable to check for updates');
+                  } finally {
+                    setCheckingUpdate(false);
+                  }
+                }}
+                className="flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${checkingUpdate ? 'animate-spin' : ''}`} aria-hidden="true" />
+                <span>{checkingUpdate ? 'Checking…' : 'Check for Updates'}</span>
+              </button>
+            </div>
+            {updateError && (
+              <p className="text-[11px] text-[var(--accent-danger)]">{updateError}</p>
+            )}
+            {updateResult && (
+              <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px]">
+                <span className={updateResult.updateAvailable ? 'text-[var(--accent-warning)]' : 'text-[var(--accent-success)]'}>
+                  {updateResult.updateAvailable
+                    ? `v${updateResult.latestVersion} is available`
+                    : `You're on the latest release (v${updateResult.currentVersion}).`}
+                </span>
+                {updateResult.updateAvailable && (
+                  <button
+                    type="button"
+                    onClick={() => void bridgeApi.openSafeURL(updateResult.releaseUrl)}
+                    className="flex items-center gap-1 text-[var(--text-primary)] underline underline-offset-2 hover:opacity-80"
+                  >
+                    <span>Open Release</span>
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
 
           {error && (
             <p role="alert" className="text-xs text-[var(--accent-danger)]">

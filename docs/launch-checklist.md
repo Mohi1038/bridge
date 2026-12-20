@@ -44,13 +44,13 @@ Record these before posting to Reddit or Hacker News, save them in `docs/assets/
 
 ## 3. Distribution Channels
 
-### A. Homebrew Tap (macOS)
-Create a public repo `Mohi1038/homebrew-tap` and add `Casks/bridge.rb` (replace `<SHA256>` with the value for `Bridge-v0.2.2-macos-universal.zip` from `SHA256SUMS`):
+### A. Homebrew Tap (macOS) — Live
+Published at `https://github.com/Mohi1038/homebrew-tap` (`Casks/bridge.rb`, pinned to `v0.2.2`):
 
 ```ruby
 cask "bridge" do
   version "0.2.2"
-  sha256 "<SHA256>"
+  sha256 "915a47bbeb1166b31a4f066928026b8ccaa1d1e4b333875e86d7c0a4f3e75295"
 
   url "https://github.com/Mohi1038/bridge/releases/download/v#{version}/Bridge-v#{version}-macos-universal.zip"
   name "Bridge"
@@ -76,8 +76,8 @@ brew tap Mohi1038/tap
 brew install --cask bridge
 ```
 
-### B. Obtainium (Android Auto-Updates)
-Importable JSON config (`bridge-obtainium.json`):
+### B. Obtainium (Android Auto-Updates) — Ready
+Importable JSON config is committed at [`docs/bridge-obtainium.json`](bridge-obtainium.json):
 ```json
 {
   "id": "dev.bridge.app",
@@ -95,7 +95,7 @@ Importable JSON config (`bridge-obtainium.json`):
 - **WinGet:** Submit manifest pointing to `Bridge-v0.2.2-windows-amd64.exe` once signed or ready.
 - **AlternativeTo:** Add Bridge as an alternative to *AirDrop*, *LocalSend*, *KDE Connect*, *PairDrop*, and *Pushbullet*.
 - **GitHub Awesome Lists:** Open PRs to `awesome-selfhosted` (highlighting Docker + zero-knowledge relay) and `awesome-privacy`.
-- **GitHub Repo Settings:** Enable **Discussions** for Q&A/feedback and add topic tags: `local-first`, `file-transfer`, `android`, `macos`, `wails`, `golang`, `mtls`, `self-hosted`, `ocr`, `privacy`.
+- **GitHub Repo Settings:** GitHub Discussions and discovery topics (`local-first`, `file-transfer`, `android`, `macos`, `wails`, `golang`, `mtls`, `self-hosted`, `ocr`, `privacy`, `zero-knowledge`) are enabled on `Mohi1038/bridge`.
 
 ---
 

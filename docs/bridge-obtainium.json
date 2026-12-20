@@ -1,0 +1,8 @@
+{
+  "id": "dev.bridge.app",
+  "url": "https://github.com/Mohi1038/bridge",
+  "author": "Mohi1038",
+  "name": "Bridge",
+  "preferredApkIndex": 0,
+  "additionalSettings": "{\"apkFilterRegEx\":\"Bridge-v.*-android\\\\.apk$\",\"autoApkFilterByArch\":false,\"includePrereleases\":false}"
+}

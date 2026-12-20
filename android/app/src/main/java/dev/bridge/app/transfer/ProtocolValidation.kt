@@ -76,6 +76,38 @@ object ProtocolValidation {
         )
     }
 
+    private const val CANONICAL_RELEASES_URL = "https://github.com/Mohi1038/bridge/releases/latest"
+    private const val RELEASES_PREFIX = "https://github.com/Mohi1038/bridge/releases"
+
+    fun isNewerVersion(current: String, latest: String): Boolean {
+        val cur = parseSemver(current) ?: return false
+        val lat = parseSemver(latest) ?: return false
+        for (i in 0..2) {
+            if (lat[i] != cur[i]) return lat[i] > cur[i]
+        }
+        return false
+    }
+
+    fun safeReleaseUrl(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        return if (trimmed.startsWith(RELEASES_PREFIX)) trimmed else CANONICAL_RELEASES_URL
+    }
+
+    private fun parseSemver(raw: String): IntArray? {
+        var clean = raw.trim().removePrefix("v").removePrefix("V")
+        val suffixIdx = clean.indexOfFirst { it == '-' || it == '+' }
+        if (suffixIdx >= 0) clean = clean.substring(0, suffixIdx)
+        val parts = clean.split('.')
+        if (parts.size !in 2..3) return null
+        val out = IntArray(3)
+        for (i in parts.indices) {
+            val num = parts[i].toIntOrNull() ?: return null
+            if (num < 0) return null
+            out[i] = num
+        }
+        return out
+    }
+
     private fun parseQuery(rawQuery: String): Map<String, String> {
         if (rawQuery.isBlank()) return emptyMap()
         val out = linkedMapOf<String, String>()
