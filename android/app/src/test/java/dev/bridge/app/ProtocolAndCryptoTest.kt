@@ -41,8 +41,10 @@ class ProtocolAndCryptoTest {
         val deviceId = BridgeIdentity.sha256Hex(kp.public.encoded)
 
         val validCert = buildSelfSignedCert(kp.public, kp.private, "bridge://$deviceId")
+        val rawSans = BridgeIdentity.extractSanUrisFromRawExtension(validCert)
+        assertTrue("expected raw ASN.1 SAN to contain bridge://$deviceId, got $rawSans", rawSans.contains("bridge://$deviceId"))
         val verified = BridgeIdentity.extractPeerIdentity(validCert)
-        assertNotNull(verified)
+        assertNotNull("extractPeerIdentity returned null for valid cert (deviceId=$deviceId, rawSans=$rawSans)", verified)
         assertEquals(deviceId, verified?.deviceId)
         assertEquals(BridgeIdentity.sha256Hex(validCert.encoded), verified?.certSha256)
 

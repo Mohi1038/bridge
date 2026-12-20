@@ -1,6 +1,7 @@
 package dev.bridge.app.crypto
 
 import android.content.Context
+import org.bouncycastle.asn1.ASN1OctetString
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x509.Extension
 import org.bouncycastle.asn1.x509.GeneralName
@@ -111,7 +112,7 @@ class BridgeIdentity private constructor(
             val spkiDER = cert.publicKey.encoded
             val expectedId = sha256Hex(spkiDER)
             val expectedUri = "bridge://$expectedId"
-            val hasSan = cert.subjectAlternativeNames?.any { it.size >= 2 && it[0] == 6 && it[1] == expectedUri } == true
+            val hasSan = extractSanUris(cert).contains(expectedUri)
             if (!hasSan) return null
             return VerifiedPeerCert(
                 deviceId = expectedId,
@@ -119,6 +120,29 @@ class BridgeIdentity private constructor(
                 publicKeyB64 = Base64.getEncoder().encodeToString(spkiDER),
             )
         }
+
+        internal fun extractSanUris(cert: X509Certificate): List<String> {
+            val fromJca = runCatching {
+                cert.subjectAlternativeNames?.mapNotNull { entry ->
+                    if (entry.size >= 2 && entry[0] == 6) entry[1] as? String else null
+                }
+            }.getOrNull().orEmpty()
+            if (fromJca.isNotEmpty()) return fromJca
+
+            // Fallback: parse raw ASN.1 SAN extension directly via BouncyCastle.
+            // Some stricter JCA/OpenJDK builds (e.g. Temurin 17.0.21) reject 64-char hex
+            // bridge://<deviceId> URI hosts when decoding SANs via X509CertImpl/DNSName.
+            return extractSanUrisFromRawExtension(cert)
+        }
+
+        internal fun extractSanUrisFromRawExtension(cert: X509Certificate): List<String> = runCatching {
+            val rawExt = cert.getExtensionValue(Extension.subjectAlternativeName.id) ?: return@runCatching emptyList()
+            val octets = ASN1OctetString.getInstance(rawExt).octets
+            val generalNames = GeneralNames.getInstance(octets)
+            generalNames.names
+                .filter { it.tagNo == GeneralName.uniformResourceIdentifier }
+                .map { it.name.toString() }
+        }.getOrDefault(emptyList())
 
         fun deriveSAS(fpA: String, fpB: String, nonceA: String, nonceB: String): String {
             var a = "$fpA:$nonceA"
