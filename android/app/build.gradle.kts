@@ -104,7 +104,7 @@ dependencies {
 
     // Networking & TLS 1.3 + Certificate Pinning
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("org.bouncycastle:bcpkix-jdk18on:1.79")
+    implementation("org.bouncycastle:bcpkix-jdk18on:1.87")
     implementation("com.google.zxing:core:3.5.3")
 
     // CameraX for local QR pairing scanner (zero Play Services)
