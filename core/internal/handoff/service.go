@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/bridge-connect/bridge/core/internal/inbox"
 	"github.com/bridge-connect/bridge/core/internal/storage"
+	"github.com/bridge-connect/bridge/core/internal/transfer"
 	"github.com/google/uuid"
 )
 
@@ -111,6 +113,14 @@ func (s *Service) AcceptIncoming(pkg storage.HandoffPackage) (storage.HandoffPac
 	if err != nil {
 		return storage.HandoffPackage{}, err
 	}
+	safeFileRef := ""
+	if strings.TrimSpace(pkg.FileRef) != "" {
+		cleanRel, fErr := transfer.SanitizeRelativePath(strings.TrimSpace(pkg.FileRef))
+		if fErr != nil {
+			return storage.HandoffPackage{}, fmt.Errorf("unsafe fileRef: %w", fErr)
+		}
+		safeFileRef = filepath.ToSlash(cleanRel)
+	}
 	if strings.TrimSpace(pkg.ID) == "" {
 		pkg.ID = uuid.NewString()
 	}
@@ -123,6 +133,7 @@ func (s *Service) AcceptIncoming(pkg storage.HandoffPackage) (storage.HandoffPac
 	now := time.Now().UnixMilli()
 	pkg.Direction = "receive"
 	pkg.URL = safeURL
+	pkg.FileRef = safeFileRef
 	pkg.Status = "active"
 	pkg.Tags = inbox.NormalizeTags(pkg.Tags)
 	if pkg.CreatedAt <= 0 {

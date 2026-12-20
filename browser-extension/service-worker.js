@@ -52,10 +52,32 @@ async function notifyUser(title, message, ok) {
   }
 }
 
+function normalizeLoopbackEndpoint(raw) {
+  const candidate = (raw || DEFAULT_ENDPOINT).trim().replace(/\/+$/, '');
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new Error('Endpoint must be a valid http://127.0.0.1:<port> URL.');
+  }
+  if (
+    parsed.protocol !== 'http:' ||
+    parsed.hostname !== '127.0.0.1' ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    (parsed.pathname !== '/' && parsed.pathname !== '') ||
+    parsed.search !== '' ||
+    parsed.hash !== ''
+  ) {
+    throw new Error('For security, endpoint must be http://127.0.0.1:<port> only.');
+  }
+  return parsed.origin;
+}
+
 async function getStoredConfig() {
   const stored = await chrome.storage.local.get(['endpoint', 'token', 'defaultDeviceId']);
   return {
-    endpoint: (stored.endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, ''),
+    endpoint: normalizeLoopbackEndpoint(stored.endpoint || DEFAULT_ENDPOINT),
     token: (stored.token || '').trim(),
     defaultDeviceId: stored.defaultDeviceId || '',
   };

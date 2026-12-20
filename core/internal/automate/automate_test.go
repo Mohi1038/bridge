@@ -131,4 +131,35 @@ func TestAutomationTriggerConditionActionAndLoopSafety(t *testing.T) {
 	if err != nil || approved.Status != "success" {
 		t.Fatalf("expected RespondRun approval success, got %+v err=%v", approved, err)
 	}
+
+	// Rule 4: move_to_subfolder must refuse moving source files outside DownloadDir.
+	outsideFile := filepath.Join(dir, "outside-secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SaveRule(storage.AutomationRule{
+		Name:        "Move Handoff File",
+		Enabled:     true,
+		TriggerType: "handoff_received",
+		ActionType:  "move_to_subfolder",
+		ActionParam: "HandoffFiles",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc.HandleHandoffReceived(storage.HandoffPackage{
+		ID:          "hoff-outside-1",
+		ContentType: "document",
+		Title:       "Escape attempt",
+		FileRef:     outsideFile,
+	})
+	if _, err := os.Stat(outsideFile); err != nil {
+		t.Fatalf("expected outside file to remain untouched, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dlDir, "HandoffFiles", "outside-secret.txt")); err == nil {
+		t.Fatalf("expected outside file NOT to be moved into DownloadDir")
+	}
+	runs, _ = svc.ListRuns(1)
+	if len(runs) == 0 || runs[0].Status != "failed" {
+		t.Fatalf("expected outside move run to fail, got %+v", runs)
+	}
 }

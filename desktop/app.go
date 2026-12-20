@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
@@ -194,7 +195,11 @@ func (a *App) OpenHandoff(id string) (*bridge.HandoffPackage, error) {
 	if h.URL != "" {
 		_ = a.OpenSafeURL(h.URL)
 	} else if h.FileRef != "" {
-		_ = a.OpenTransferLocation(h.FileRef)
+		if safePath, sErr := resolveInsideDownloadDir(eng.GetSettings().DownloadDir, h.FileRef); sErr == nil {
+			_ = a.OpenTransferLocation(safePath)
+		} else {
+			return h, sErr
+		}
 	}
 	return h, nil
 }
@@ -559,16 +564,73 @@ func (a *App) ListClipboardHistory(limit int) ([]bridge.ClipboardEntry, error) {
 	return eng.ListClipboardHistory(limit)
 }
 
-func (a *App) OpenTransferLocation(targetPath string) error {
-	if targetPath == "" {
-		return nil
+func validateLocalRevealPath(targetPath string) (string, error) {
+	cleaned := strings.TrimSpace(targetPath)
+	if cleaned == "" {
+		return "", nil
 	}
-	dir := filepath.Dir(targetPath)
+	if strings.HasPrefix(cleaned, `\\`) || strings.HasPrefix(cleaned, "//") {
+		return "", fmt.Errorf("UNC/network paths are not allowed")
+	}
+	if strings.ContainsRune(cleaned, '\x00') {
+		return "", fmt.Errorf("invalid path")
+	}
+	absPath, err := filepath.Abs(cleaned)
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Lstat(absPath); err != nil {
+		return "", fmt.Errorf("path unavailable: %w", err)
+	}
+	return absPath, nil
+}
+
+func resolveInsideDownloadDir(downloadDir, relRef string) (string, error) {
+	ref := strings.TrimSpace(relRef)
+	if ref == "" || strings.HasPrefix(ref, `\\`) || strings.HasPrefix(ref, "//") || strings.ContainsRune(ref, '\x00') {
+		return "", fmt.Errorf("unsafe file reference")
+	}
+	norm := strings.ReplaceAll(ref, `\`, "/")
+	if strings.HasPrefix(norm, "/") || (len(norm) >= 2 && norm[1] == ':') {
+		return "", fmt.Errorf("absolute file references are not allowed")
+	}
+	root := downloadDir
+	if strings.HasPrefix(root, "~/") {
+		if home, hErr := os.UserHomeDir(); hErr == nil {
+			root = filepath.Join(home, root[2:])
+		}
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	realRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return "", err
+	}
+	candidate := filepath.Join(realRoot, filepath.FromSlash(norm))
+	realCand, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return "", fmt.Errorf("file not found in download directory: %w", err)
+	}
+	rel, err := filepath.Rel(realRoot, realCand)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("file reference escapes download directory")
+	}
+	return realCand, nil
+}
+
+func (a *App) OpenTransferLocation(targetPath string) error {
+	safePath, err := validateLocalRevealPath(targetPath)
+	if err != nil || safePath == "" {
+		return err
+	}
+	dir := filepath.Dir(safePath)
 	switch goruntime.GOOS {
 	case "darwin":
-		return exec.Command("open", "-R", targetPath).Start()
+		return exec.Command("open", "-R", safePath).Start()
 	case "windows":
-		return exec.Command("explorer", "/select,", targetPath).Start()
+		return exec.Command("explorer", "/select,", safePath).Start()
 	default:
 		return exec.Command("xdg-open", dir).Start()
 	}

@@ -87,4 +87,30 @@ func TestHandoffLifecycleAndSaveToInbox(t *testing.T) {
 	if len(active) != 1 || active[0].ID != rxPkg.ID {
 		t.Fatalf("expected 1 remaining non-dismissed handoff, got %+v", active)
 	}
+
+	// Peer-provided FileRef must be a safe relative path (reject absolute, UNC, drive, traversal).
+	badRefs := []string{
+		"/etc/passwd",
+		`\\evil.local\share\payload.txt`,
+		`C:\Windows\win.ini`,
+		"../../secret.txt",
+	}
+	for _, ref := range badRefs {
+		if _, err := svc.AcceptIncoming(storage.HandoffPackage{
+			SourceDeviceID: "evil",
+			Title:          "Bad ref",
+			FileRef:        ref,
+		}); err == nil {
+			t.Fatalf("expected AcceptIncoming to reject unsafe fileRef %q", ref)
+		}
+	}
+	safeRefPkg, err := svc.AcceptIncoming(storage.HandoffPackage{
+		ID:             "rx-hoff-safe-ref",
+		SourceDeviceID: "phone-1",
+		Title:          "Safe ref",
+		FileRef:        "docs/report.pdf",
+	})
+	if err != nil || safeRefPkg.FileRef != "docs/report.pdf" {
+		t.Fatalf("expected safe relative fileRef accepted, got %+v err=%v", safeRefPkg, err)
+	}
 }

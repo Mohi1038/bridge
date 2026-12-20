@@ -380,26 +380,55 @@ func (s *Service) executeAction(rule storage.AutomationRule, ctx evalContext) er
 			return errors.New("no file path to move")
 		}
 		cfg := s.getSettings()
+		downloadDir := cfg.DownloadDir
+		if strings.HasPrefix(downloadDir, "~/") {
+			if home, hErr := os.UserHomeDir(); hErr == nil {
+				downloadDir = filepath.Join(home, downloadDir[2:])
+			}
+		}
+		absRoot, err := filepath.Abs(downloadDir)
+		if err != nil {
+			return fmt.Errorf("resolve download directory: %w", err)
+		}
+		realRoot, err := filepath.EvalSymlinks(absRoot)
+		if err != nil {
+			return fmt.Errorf("evaluate download directory: %w", err)
+		}
+		srcInfo, err := os.Lstat(ctx.TargetRef)
+		if err != nil {
+			return fmt.Errorf("source file unavailable: %w", err)
+		}
+		if srcInfo.Mode()&os.ModeSymlink != 0 || !srcInfo.Mode().IsRegular() {
+			return errors.New("source file must be a regular non-symlink file")
+		}
+		realSrc, err := filepath.EvalSymlinks(ctx.TargetRef)
+		if err != nil {
+			return fmt.Errorf("resolve source file: %w", err)
+		}
+		relSrc, err := filepath.Rel(realRoot, realSrc)
+		if err != nil || relSrc == "." || relSrc == ".." || strings.HasPrefix(relSrc, ".."+string(filepath.Separator)) {
+			return errors.New("source file must reside inside download directory")
+		}
 		safeSub, err := transfer.SanitizeRelativePath(rule.ActionParam)
 		if err != nil {
 			return err
 		}
-		relDest := filepath.ToSlash(filepath.Join(safeSub, filepath.Base(ctx.TargetRef)))
-		destPath, err := transfer.ResolveSafeDestination(cfg.DownloadDir, relDest)
+		relDest := filepath.ToSlash(filepath.Join(safeSub, filepath.Base(realSrc)))
+		destPath, err := transfer.ResolveSafeDestination(realRoot, relDest)
 		if err != nil {
 			return err
 		}
-		if filepath.Clean(ctx.TargetRef) == filepath.Clean(destPath) {
+		if filepath.Clean(realSrc) == filepath.Clean(destPath) {
 			return nil
 		}
 		destPath = uniqueFilePath(destPath)
 		if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 			return err
 		}
-		if err := os.Rename(ctx.TargetRef, destPath); err != nil {
+		if err := os.Rename(realSrc, destPath); err != nil {
 			return err
 		}
-		_ = s.store.RecordAuditLog("automation_move_file", "", "Moved "+filepath.Base(ctx.TargetRef)+" to "+safeSub, "info")
+		_ = s.store.RecordAuditLog("automation_move_file", "", "Moved "+filepath.Base(realSrc)+" to "+safeSub, "info")
 		return nil
 
 	case "open_url":

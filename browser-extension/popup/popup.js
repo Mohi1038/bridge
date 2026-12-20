@@ -24,10 +24,32 @@ function showSetup(openSetup) {
   handoffForm.hidden = openSetup;
 }
 
+function normalizeLoopbackEndpoint(raw) {
+  const candidate = (raw || DEFAULT_ENDPOINT).trim().replace(/\/+$/, '');
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new Error('Endpoint must be a valid http://127.0.0.1:<port> URL.');
+  }
+  if (
+    parsed.protocol !== 'http:' ||
+    parsed.hostname !== '127.0.0.1' ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    (parsed.pathname !== '/' && parsed.pathname !== '') ||
+    parsed.search !== '' ||
+    parsed.hash !== ''
+  ) {
+    throw new Error('For security, endpoint must be http://127.0.0.1:<port> only.');
+  }
+  return parsed.origin;
+}
+
 async function getConfig() {
   const stored = await chrome.storage.local.get(['endpoint', 'token', 'defaultDeviceId']);
   return {
-    endpoint: (stored.endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, ''),
+    endpoint: normalizeLoopbackEndpoint(stored.endpoint || DEFAULT_ENDPOINT),
     token: (stored.token || '').trim(),
     defaultDeviceId: stored.defaultDeviceId || '',
   };
@@ -103,12 +125,19 @@ toggleConfigBtn.addEventListener('click', () => {
 });
 
 saveConfigBtn.addEventListener('click', async () => {
-  const endpoint = (endpointInput.value || DEFAULT_ENDPOINT).trim().replace(/\/+$/, '');
+  let endpoint;
+  try {
+    endpoint = normalizeLoopbackEndpoint(endpointInput.value || DEFAULT_ENDPOINT);
+  } catch (err) {
+    setStatus(err instanceof Error ? err.message : 'Invalid loopback endpoint.', true);
+    return;
+  }
   const token = tokenInput.value.trim();
   if (!token) {
     setStatus('Paste your 64-character token first.', true);
     return;
   }
+  endpointInput.value = endpoint;
   await chrome.storage.local.set({ endpoint, token });
   setStatus('Connected to local Bridge.');
   await loadDevices();

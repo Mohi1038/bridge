@@ -22,12 +22,12 @@ object FileOpener {
             ref.startsWith("content://") -> Uri.parse(ref)
             ref.startsWith("file://") -> {
                 val path = Uri.parse(ref).path ?: error("Invalid file URI")
-                val file = File(path)
+                val file = ensureAppOwnedFile(context, File(path))
                 require(file.exists()) { "File is no longer in local cache: ${file.name}" }
                 FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             }
             ref.startsWith("/") -> {
-                val file = File(ref)
+                val file = ensureAppOwnedFile(context, File(ref))
                 require(file.exists()) { "File not found: ${file.name}" }
                 FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             }
@@ -48,6 +48,21 @@ object FileOpener {
         context.startActivity(Intent.createChooser(intent, fileNameHint.substringAfterLast('/').ifBlank { "Open file" }).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         })
+    }
+
+    private fun ensureAppOwnedFile(context: Context, file: File): File {
+        val canon = file.canonicalFile
+        val allowedRoots = listOfNotNull(
+            context.cacheDir,
+            context.filesDir,
+            context.externalCacheDir,
+            context.getExternalFilesDir(null),
+        ).map { it.canonicalPath }
+        val permitted = allowedRoots.any { root ->
+            canon.path == root || canon.path.startsWith("$root${File.separator}")
+        }
+        require(permitted) { "Refusing to open file outside Bridge app storage." }
+        return canon
     }
 
     private fun resolveMediaStoreDownload(context: Context, relRef: String): Uri? {

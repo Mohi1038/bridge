@@ -11,6 +11,7 @@
       <img src="https://img.shields.io/github/actions/workflow/status/Mohi1038/bridge/build.yml?style=flat-square&label=build&labelColor=151515" alt="Build Status" />
     </a>
     <img src="https://img.shields.io/badge/TLS-1.3%20mTLS%20%C2%B7%20P--256-2E9E6B?style=flat-square&labelColor=151515" alt="TLS 1.3 mTLS" />
+    <img src="https://img.shields.io/badge/License-MIT-2E9E6B?style=flat-square&labelColor=151515" alt="MIT License" />
     <img src="https://img.shields.io/badge/Platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20Android-F5F5F5?style=flat-square&labelColor=151515" alt="Platforms" />
   </p>
 </div>
@@ -141,3 +142,9 @@ wails build -clean -tags webkit2_41 -platform linux/amd64
 cd android
 gradle assembleDebug --no-daemon
 ```
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).

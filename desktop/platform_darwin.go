@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/xml"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,12 +44,16 @@ func configureLaunchAtStartup(enabled bool) error {
 	if err := os.MkdirAll(plistDir, 0o755); err != nil {
 		return err
 	}
+	var escapedExe bytes.Buffer
+	if err := xml.EscapeText(&escapedExe, []byte(exe)); err != nil {
+		return err
+	}
 	plist := `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key><string>dev.bridge.app</string>
-  <key>ProgramArguments</key><array><string>` + exe + `</string></array>
+  <key>ProgramArguments</key><array><string>` + escapedExe.String() + `</string></array>
   <key>RunAtLoad</key><true/>
 </dict>
 </plist>

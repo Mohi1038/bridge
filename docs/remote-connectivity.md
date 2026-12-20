@@ -18,7 +18,7 @@ Unlike cloud-bucket file-sharing tools, the Bridge Relay Server **never decrypts
 
 1. **Cryptographic Device Auth (No Accounts):** Peers authenticate control and tunnel requests using ECDSA P-256 signatures (`bridge-relay-v1|<action>|<deviceId>|<targetId>|<timestamp>|<nonce>`) verified directly against `SHA-256(PublicKeyDER) == deviceId` with a ±5 minute replay window and nonce cache.
 2. **Trusted-Only Acceptance:** When the Relay signals an incoming tunnel request (`{"type":"incoming","fromDeviceId":"..."}`), the target device checks its local `trusted_devices` SQLite store (`!revoked`) before opening `/v1/relay/accept`. Untrusted devices are ignored without waking the TLS server.
-3. **Opaque TLS 1.3 Byte-Stream Splice:** Once upgraded (`HTTP/1.1 101 Switching Protocols`), the Relay splices raw TCP bytes (`io.Copy`) between Initiator and Target. Both devices perform their standard **mutual TLS 1.3 handshake** (`URI:bridge://<deviceId>` + `certSha256` certificate pinning) *inside* the tunnel.
+3. **Opaque TLS 1.3 Byte-Stream Splice:** Once upgraded (`HTTP/1.1 101 Switching Protocols`), the Relay splices raw TCP bytes (`io.Copy`) between Initiator and Target. Both devices perform their standard **mutual TLS 1.3 handshake** (`URI:bridge://<deviceId>` + SPKI `deviceId` pinning across leaf certificate renewals) *inside* the tunnel.
 4. **Full Protocol Parity:** Chunked streaming, `/status` bitmap resume, SHA-256 integrity checks, `/v1/handoff`, and `/v1/clipboard` work identically over the relay tunnel over a persistent HTTP/1.1 keep-alive TLS 1.3 session.
 
 ---

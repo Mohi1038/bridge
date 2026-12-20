@@ -15,10 +15,11 @@ import (
 // detects the active source application where supported, and writes incoming
 // remote clipboard items back to the OS clipboard without echo loops.
 type ClipboardWatcher struct {
-	mu           sync.Mutex
-	engine       *bridge.Engine
-	lastHash     string
-	stopCancel   context.CancelFunc
+	mu         sync.Mutex
+	engine     *bridge.Engine
+	lastHash   string
+	wasEnabled bool
+	stopCancel context.CancelFunc
 }
 
 func NewClipboardWatcher(engine *bridge.Engine) *ClipboardWatcher {
@@ -29,10 +30,17 @@ func (w *ClipboardWatcher) Start(ctx context.Context) {
 	subCtx, cancel := context.WithCancel(ctx)
 	w.mu.Lock()
 	w.stopCancel = cancel
-	if initial, _, err := readOSClipboard(); err == nil && initial != "" {
-		w.lastHash = hashString(initial)
-	}
+	w.wasEnabled = false
 	w.mu.Unlock()
+
+	if w.engine.GetSettings().ClipboardSync && !w.engine.IsClipboardPaused() {
+		if initial, _, err := readOSClipboard(); err == nil && initial != "" {
+			w.mu.Lock()
+			w.lastHash = hashString(initial)
+			w.wasEnabled = true
+			w.mu.Unlock()
+		}
+	}
 
 	w.engine.Subscribe(func(ev bridge.Event) {
 		if ev.Type != "clipboard:received" {
@@ -72,14 +80,27 @@ func (w *ClipboardWatcher) loop(ctx context.Context) {
 		case <-ticker.C:
 			cfg := w.engine.GetSettings()
 			if !cfg.ClipboardSync || w.engine.IsClipboardPaused() {
+				w.mu.Lock()
+				w.wasEnabled = false
+				w.mu.Unlock()
 				continue
 			}
 			text, sourceApp, err := readOSClipboard()
 			if err != nil || strings.TrimSpace(text) == "" {
+				w.mu.Lock()
+				w.wasEnabled = true
+				w.mu.Unlock()
 				continue
 			}
 			h := hashString(text)
 			w.mu.Lock()
+			if !w.wasEnabled {
+				// Seed initial clipboard contents on transition to enabled without broadcasting them.
+				w.wasEnabled = true
+				w.lastHash = h
+				w.mu.Unlock()
+				continue
+			}
 			changed := h != w.lastHash
 			if changed {
 				w.lastHash = h
