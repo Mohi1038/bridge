@@ -26,19 +26,14 @@ Everything needed to cut `v0.2.2`, capture high-converting demo media, publish t
 
 ---
 
-## 2. Demo Media Shot List (Biggest Conversion Lever)
+## 2. Demo Media — Ready
 
-Record these before posting to Reddit or Hacker News, save them in `docs/assets/`, and embed them near the top of `README.md`:
-
-1. **Hero clip (`demo-scan-to-desktop.mp4` / `.gif`, ~20 seconds, split screen):**
-   - Seconds 0–6: Tap **Scan Document** on Android, scan a receipt or printed page.
-   - Seconds 6–10: Send to Mac — searchable PDF appears in the desktop Inbox.
-   - Seconds 10–16: Press `Cmd+K` on Mac and type a word printed on the page — instant hit.
-   - Seconds 16–20: Show brief tagline: *"Local-first. TLS 1.3 mTLS. Zero accounts."*
-2. **3 clean screenshots (`1280×720` or `2×` Retina):**
-   - `docs/assets/screenshot-desktop-inbox.png` — Desktop Obsidian UI showing Inbox + `Cmd+K` search overlay.
-   - `docs/assets/screenshot-android.png` — Android companion app showing paired device + recent transfers / scan action.
-   - `docs/assets/screenshot-webshare.png` — Phone browser opening a temporary PIN-protected QR share / drop page without Bridge installed.
+Studio clean-white assets are generated and embedded in `README.md`:
+- **`docs/assets/bridge-demo.mp4`** (`1280×720` H.264, `725 KB`) — upload directly as native video on Reddit (`r/macapps`, `r/androidapps`, `r/selfhosted`), X, and YouTube Shorts.
+- **`docs/assets/bridge-demo.gif`** (`880×495`, `2.7 MB`) — embedded hero preview in `README.md`.
+- **`docs/assets/screenshot-desktop-inbox.png`** — Desktop Inbox + `⌘K` Universal Search (`1.7 ms · FTS5`).
+- **`docs/assets/screenshot-scan-transfer.png`** — Mac ↔ Pixel 9 resumable chunk transfer + offline OCR scan preview.
+- **`docs/assets/screenshot-webshare.png`** — Temporary PIN-protected LAN Web Share QR + guest Safari browser view.
 
 ---
 

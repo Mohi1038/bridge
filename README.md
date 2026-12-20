@@ -20,6 +20,33 @@
 
 **Bridge** is a local-first, privacy-focused personal device layer for **macOS, Windows, Linux, and Android**—combining resumable file sharing, a searchable cross-device **Inbox**, **Scan-to-Desktop OCR**, 1-click **Browser Handoff**, guest **Browser Drop**, read-only remote folder browsing, and an **opt-in zero-knowledge TLS 1.3 relay**, with zero mandatory accounts, ads, or telemetry.
 
+<div align="center">
+  <br/>
+  <img src="docs/assets/bridge-demo.gif" alt="Bridge Demo — Drag-and-drop transfer, Scan-to-Desktop offline OCR, and 1.7 ms Universal Search" width="840" />
+  <br/>
+  <sub>Watch in <a href="docs/assets/bridge-demo.mp4"><strong>HD MP4 (1280×720)</strong></a> · Drag-and-drop 4 MiB resumable upload → Scan-to-Desktop OCR → Instant <code>⌘K</code> FTS5 search</sub>
+  <br/><br/>
+</div>
+
+## Product Preview
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/assets/screenshot-desktop-inbox.png" alt="Bridge Desktop Inbox & Universal Search" />
+      <br/><sub><strong>Universal Search (<code>⌘K</code>)</strong> — Find OCR scans, files, and handoffs in 1.7 ms</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/assets/screenshot-scan-transfer.png" alt="Scan to Desktop & Resumable Transfers" />
+      <br/><sub><strong>Scan-to-Desktop &amp; Transfers</strong> — Offline OCR + 4 MiB SHA-256 chunks</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/assets/screenshot-webshare.png" alt="Temporary LAN Share & Guest Browser Drop" />
+      <br/><sub><strong>Temporary LAN Share</strong> — Expiring PIN QR links for iPhones &amp; guests</sub>
+    </td>
+  </tr>
+</table>
+
 ## Why Bridge?
 
 If you love **LocalSend** or **KDE Connect** and want more than one-off file drops between your computer and Android phone:
