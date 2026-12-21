@@ -229,6 +229,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	if !e.cfg.DisableMDNS {
 		_ = e.discovery.Start(subCtx)
 	}
+	go e.trustedPresenceLoop(subCtx)
 	curCfg := e.GetSettings()
 	if curCfg.RemoteRelayEnabled && curCfg.RelayServerURL != "" {
 		e.relay.Configure(subCtx, true, curCfg.RelayServerURL)
@@ -273,6 +274,27 @@ func (e *Engine) Subscribe(fn func(server.Event)) {
 }
 
 func (e *Engine) broadcastEvent(ev server.Event) {
+	if ev.Type == "device:paired" {
+		var dev storage.TrustedDevice
+		ok := false
+		if d, isVal := ev.Payload.(storage.TrustedDevice); isVal {
+			dev = d
+			ok = true
+		} else if dPtr, isPtr := ev.Payload.(*storage.TrustedDevice); isPtr && dPtr != nil {
+			dev = *dPtr
+			ok = true
+		}
+		if ok {
+			e.markTrustedPeerOnline(dev)
+			e.mu.RLock()
+			parentCtx := e.ctx
+			e.mu.RUnlock()
+			if parentCtx != nil {
+				go e.probeTrustedPeers(parentCtx)
+			}
+		}
+	}
+
 	e.mu.RLock()
 	ls := make([]func(server.Event), len(e.listeners))
 	copy(ls, e.listeners)
@@ -281,6 +303,10 @@ func (e *Engine) broadcastEvent(ev server.Event) {
 		fn(ev)
 	}
 	e.dispatchAutomation(ev)
+
+	if ev.Type == "peer:presence" {
+		e.broadcastEvent(server.Event{Type: "discovery:updated", Payload: e.ListDiscoveredPeers()})
+	}
 }
 
 func (e *Engine) dispatchAutomation(ev server.Event) {
@@ -358,16 +384,19 @@ func (e *Engine) UpdateSettings(s storage.Settings) error {
 		if err := e.node.RestartListener(restartCtx, fmt.Sprintf(":%d", s.Port)); err != nil {
 			return fmt.Errorf("rebind port %d: %w", s.Port, err)
 		}
-		if e.discovery != nil && !e.cfg.DisableMDNS {
-			e.discovery.Stop()
+		if disc := e.getDiscovery(); disc != nil && !e.cfg.DisableMDNS {
+			disc.Stop()
 			e.mu.RLock()
 			parentCtx := e.ctx
 			e.mu.RUnlock()
 			if parentCtx != nil {
-				e.discovery = discovery.NewService(e.identity, s.DeviceName, e.cfg.OSName, e.node.Port(), func(peers []discovery.DiscoveredPeer) {
+				newDisc := discovery.NewService(e.identity, s.DeviceName, e.cfg.OSName, e.node.Port(), func(peers []discovery.DiscoveredPeer) {
 					e.broadcastEvent(server.Event{Type: "discovery:updated", Payload: peers})
 				})
-				_ = e.discovery.Start(parentCtx)
+				e.mu.Lock()
+				e.discovery = newDisc
+				e.mu.Unlock()
+				_ = newDisc.Start(parentCtx)
 			}
 		}
 	}
@@ -426,6 +455,11 @@ func (e *Engine) PairByQR(ctx context.Context, rawURI string) (pairing.PairRespo
 	for _, ep := range qr.Endpoints {
 		resp, err := e.node.PairWithEndpoint(ctx, ep, &qr, "")
 		if err == nil {
+			if resp.DeviceID != "" {
+				if dev, gErr := e.store.GetTrustedDevice(resp.DeviceID); gErr == nil && dev != nil {
+					e.markTrustedPeerOnline(*dev)
+				}
+			}
 			return resp, nil
 		}
 		lastErr = err
@@ -435,7 +469,13 @@ func (e *Engine) PairByQR(ctx context.Context, rawURI string) (pairing.PairRespo
 
 // PairManual probes a host:port and initiates SAS/PIN pairing.
 func (e *Engine) PairManual(ctx context.Context, addr, pin string) (pairing.PairResponse, error) {
-	return e.node.PairWithEndpoint(ctx, addr, nil, pin)
+	resp, err := e.node.PairWithEndpoint(ctx, addr, nil, pin)
+	if err == nil && resp.DeviceID != "" {
+		if dev, gErr := e.store.GetTrustedDevice(resp.DeviceID); gErr == nil && dev != nil {
+			e.markTrustedPeerOnline(*dev)
+		}
+	}
+	return resp, err
 }
 
 // ConfirmPendingPairing approves an inbound SAS pairing session.
@@ -463,19 +503,180 @@ func (e *Engine) ProbeEndpoint(ctx context.Context, addr string) (discovery.Disc
 	return e.discovery.ProbeEndpoint(ctx, addr)
 }
 
-// ListDiscoveredPeers returns discovered LAN/VPN peers merged with optional encrypted Relay presence.
+func (e *Engine) getDiscovery() *discovery.Service {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.discovery
+}
+
+func (e *Engine) markTrustedPeerOnline(dev storage.TrustedDevice) {
+	disc := e.getDiscovery()
+	if disc == nil || dev.DeviceID == "" || dev.LastIP == "" || dev.Port <= 0 {
+		return
+	}
+	disc.RecordPeerSeen(discovery.DiscoveredPeer{
+		DeviceID:     dev.DeviceID,
+		ShortID:      crypto.ShortFingerprint(dev.DeviceID),
+		Name:         dev.Name,
+		OS:           dev.OS,
+		PublicKeyB64: dev.PublicKeyB64,
+		CertSHA256:   dev.CertSHA256,
+		Addresses:    []string{dev.LastIP},
+		Port:         dev.Port,
+		Source:       "trusted",
+		Transport:    discovery.ClassifyTransport(dev.LastIP),
+		Online:       true,
+	})
+}
+
+func (e *Engine) trustedPresenceLoop(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(400 * time.Millisecond):
+		e.probeTrustedPeers(ctx)
+	}
+
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			e.probeTrustedPeers(ctx)
+		}
+	}
+}
+
+func (e *Engine) probeTrustedPeers(ctx context.Context) {
+	disc := e.getDiscovery()
+	if disc == nil || ctx.Err() != nil {
+		return
+	}
+	trusted, err := e.store.ListTrustedDevices(false)
+	if err != nil || len(trusted) == 0 {
+		return
+	}
+	now := time.Now().UnixMilli()
+	freshOnline := make(map[string]bool)
+	for _, p := range disc.ListPeers() {
+		if p.Online && (now-p.LastSeenAt) < 30_000 {
+			freshOnline[p.DeviceID] = true
+		}
+	}
+	seenAddr := make(map[string]bool)
+	var addrs []string
+	for _, d := range trusted {
+		if freshOnline[d.DeviceID] || d.LastIP == "" || d.Port <= 0 {
+			continue
+		}
+		if disc.IsLocalEndpoint(d.LastIP, d.Port) {
+			continue
+		}
+		addr := net.JoinHostPort(d.LastIP, strconv.Itoa(d.Port))
+		if seenAddr[addr] {
+			continue
+		}
+		seenAddr[addr] = true
+		addrs = append(addrs, addr)
+	}
+	if len(addrs) == 0 {
+		return
+	}
+
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for _, addr := range addrs {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(target string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			probeCtx, cancel := context.WithTimeout(ctx, 1800*time.Millisecond)
+			defer cancel()
+			_, _ = disc.ProbeTrustedEndpoint(probeCtx, target)
+		}(addr)
+	}
+	wg.Wait()
+}
+
+// ListDiscoveredPeers returns discovered LAN/VPN peers merged with active WebSocket peers
+// and optional encrypted Relay presence.
 func (e *Engine) ListDiscoveredPeers() []discovery.DiscoveredPeer {
 	var base []discovery.DiscoveredPeer
-	if e.discovery != nil {
-		base = e.discovery.ListPeers()
+	if disc := e.getDiscovery(); disc != nil {
+		base = disc.ListPeers()
 	}
+
+	var trusted []storage.TrustedDevice
+	trustedLoaded := false
+	loadTrusted := func() []storage.TrustedDevice {
+		if !trustedLoaded {
+			trusted, _ = e.store.ListTrustedDevices(false)
+			trustedLoaded = true
+		}
+		return trusted
+	}
+
+	now := time.Now().UnixMilli()
+	if e.node != nil {
+		wsPeers := e.node.ConnectedPeers()
+		if len(wsPeers) > 0 {
+			wsSet := make(map[string]bool, len(wsPeers))
+			for _, id := range wsPeers {
+				wsSet[id] = true
+			}
+			onlineIdx := make(map[string]int, len(base))
+			for i, p := range base {
+				onlineIdx[p.DeviceID] = i
+				if wsSet[p.DeviceID] {
+					base[i].Online = true
+					base[i].LastSeenAt = now
+					if base[i].Source == "" {
+						base[i].Source = "trusted"
+					}
+				}
+			}
+			for _, d := range loadTrusted() {
+				if !wsSet[d.DeviceID] {
+					continue
+				}
+				if _, exists := onlineIdx[d.DeviceID]; exists {
+					continue
+				}
+				var addrs []string
+				if d.LastIP != "" {
+					addrs = []string{d.LastIP}
+				}
+				base = append(base, discovery.DiscoveredPeer{
+					DeviceID:     d.DeviceID,
+					ShortID:      crypto.ShortFingerprint(d.DeviceID),
+					Name:         d.Name,
+					OS:           d.OS,
+					PublicKeyB64: d.PublicKeyB64,
+					CertSHA256:   d.CertSHA256,
+					Addresses:    addrs,
+					Port:         d.Port,
+					Source:       "trusted",
+					Transport:    discovery.ClassifyTransport(d.LastIP),
+					Online:       true,
+					LastSeenAt:   now,
+				})
+			}
+		}
+	}
+
 	cfg := e.GetSettings()
 	if !cfg.RemoteRelayEnabled || cfg.RelayServerURL == "" || e.relay == nil {
 		return base
 	}
 
-	trusted, err := e.store.ListTrustedDevices(false)
-	if err != nil || len(trusted) == 0 {
+	trusted = loadTrusted()
+	if len(trusted) == 0 {
 		return base
 	}
 	onlineLocal := make(map[string]bool, len(base))
@@ -499,7 +700,7 @@ func (e *Engine) ListDiscoveredPeers() []discovery.DiscoveredPeer {
 	if err != nil || len(onlineRelay) == 0 {
 		return base
 	}
-	now := time.Now().UnixMilli()
+	now = time.Now().UnixMilli()
 	for _, d := range trusted {
 		if onlineRelay[d.DeviceID] && !onlineLocal[d.DeviceID] {
 			base = append(base, discovery.DiscoveredPeer{
@@ -534,7 +735,15 @@ func (e *Engine) ListTrustedDevices(includeRevoked bool) ([]storage.TrustedDevic
 
 // UpdateTrustedDevice updates alias, favorite, autoAccept, or allowClipboard flags.
 func (e *Engine) UpdateTrustedDevice(d storage.TrustedDevice) error {
-	return e.store.UpsertTrustedDevice(d)
+	if err := e.store.UpsertTrustedDevice(d); err != nil {
+		return err
+	}
+	if d.LastIP == "" || d.Port <= 0 {
+		if disc := e.getDiscovery(); disc != nil {
+			disc.RemovePeer(d.DeviceID)
+		}
+	}
+	return nil
 }
 
 // RevokeDevice revokes a paired device and drops active sessions.

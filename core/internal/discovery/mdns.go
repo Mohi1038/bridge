@@ -209,11 +209,13 @@ func (s *Service) ProbeEndpoint(ctx context.Context, addr string) (DiscoveredPee
 
 	var observedDevID, observedCertHash, observedPubB64 string
 	tlsCfg := s.identity.ClientTLSConfig("", "")
+	tr := &http.Transport{
+		TLSClientConfig: tlsCfg,
+	}
+	defer tr.CloseIdleConnections()
 	client := &http.Client{
-		Timeout: 5 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: tlsCfg,
-		},
+		Timeout:   5 * time.Second,
+		Transport: tr,
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+addr+"/v1/health", nil)
@@ -274,9 +276,120 @@ func (s *Service) ProbeEndpoint(ctx context.Context, addr string) (DiscoveredPee
 	}
 
 	if peer.DeviceID != s.identity.DeviceID {
+		s.removeStalePeersByAddr(host, portNum, peer.DeviceID)
 		s.upsertPeer(peer)
 	}
 	return peer, report, nil
+}
+
+// ProbeTrustedEndpoint probes a known trusted peer endpoint directly over TLS 1.3 and records it
+// with source "trusted" (preserving a fresh "mdns" source if already present).
+func (s *Service) ProbeTrustedEndpoint(ctx context.Context, addr string) (DiscoveredPeer, error) {
+	peer, _, err := s.ProbeEndpoint(ctx, addr)
+	if err != nil {
+		return DiscoveredPeer{}, err
+	}
+	if peer.DeviceID == "" || peer.DeviceID == s.identity.DeviceID {
+		return peer, nil
+	}
+	now := time.Now().UnixMilli()
+	s.mu.RLock()
+	existing := s.peers[peer.DeviceID]
+	keepMDNS := existing != nil && existing.Source == "mdns" && (now-existing.LastSeenAt) < 90_000
+	s.mu.RUnlock()
+	if keepMDNS {
+		peer.Source = "mdns"
+	} else {
+		peer.Source = "trusted"
+	}
+	s.upsertPeer(peer)
+	return peer, nil
+}
+
+// RecordPeerSeen merges an observed peer into the live discovery table, marks it online,
+// and notifies listeners immediately.
+func (s *Service) RecordPeerSeen(peer DiscoveredPeer) {
+	if peer.DeviceID == "" || peer.DeviceID == s.identity.DeviceID {
+		return
+	}
+	now := time.Now().UnixMilli()
+	s.mu.Lock()
+	if existing, ok := s.peers[peer.DeviceID]; ok {
+		if peer.Name == "" {
+			peer.Name = existing.Name
+		}
+		if peer.OS == "" {
+			peer.OS = existing.OS
+		}
+		if peer.PublicKeyB64 == "" {
+			peer.PublicKeyB64 = existing.PublicKeyB64
+		}
+		if peer.CertSHA256 == "" {
+			peer.CertSHA256 = existing.CertSHA256
+		}
+		if len(peer.Addresses) == 0 {
+			peer.Addresses = existing.Addresses
+		}
+		if peer.Port == 0 {
+			peer.Port = existing.Port
+		}
+		if peer.LatencyMs == 0 {
+			peer.LatencyMs = existing.LatencyMs
+		}
+		if peer.Source == "" {
+			peer.Source = existing.Source
+		}
+	}
+	if peer.ShortID == "" {
+		peer.ShortID = crypto.ShortFingerprint(peer.DeviceID)
+	}
+	if peer.Transport == "" {
+		if peer.Source == "relay" {
+			peer.Transport = "relay"
+		} else if len(peer.Addresses) > 0 {
+			peer.Transport = ClassifyTransport(peer.Addresses[0])
+		} else {
+			peer.Transport = "lan"
+		}
+	}
+	peer.Online = true
+	peer.LastSeenAt = now
+	s.peers[peer.DeviceID] = &peer
+	snapshot := make([]DiscoveredPeer, 0, len(s.peers))
+	for _, p := range s.peers {
+		snapshot = append(snapshot, *p)
+	}
+	cb := s.onUpdate
+	s.mu.Unlock()
+
+	if cb != nil {
+		cb(snapshot)
+	}
+}
+
+// IsLocalEndpoint reports whether host:port points to this local Bridge node.
+func (s *Service) IsLocalEndpoint(host string, port int) bool {
+	return s.isLocalEndpoint(host, port)
+}
+
+// RemovePeer removes a peer from the discovery table and notifies listeners.
+func (s *Service) RemovePeer(deviceID string) {
+	s.mu.Lock()
+	if _, exists := s.peers[deviceID]; !exists {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.peers, deviceID)
+	snapshot := make([]DiscoveredPeer, 0, len(s.peers))
+	for _, p := range s.peers {
+		snapshot = append(snapshot, *p)
+	}
+	cb := s.onUpdate
+	s.mu.Unlock()
+
+	if cb != nil {
+		cb(snapshot)
+	}
 }
 
 func (s *Service) browseLoop(ctx context.Context) {

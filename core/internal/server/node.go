@@ -268,6 +268,20 @@ func (n *Node) InvalidatePeerClient(deviceID string) {
 	n.mu.Unlock()
 }
 
+// ConnectedPeers returns device IDs with an active mTLS WebSocket connection to this node.
+func (n *Node) ConnectedPeers() []string {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	if len(n.wsConns) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(n.wsConns))
+	for id := range n.wsConns {
+		out = append(out, id)
+	}
+	return out
+}
+
 func (n *Node) clientForPeer(peer storage.TrustedDevice) *http.Client {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -878,11 +892,13 @@ func (n *Node) handleWebSocket(w http.ResponseWriter, r *http.Request, peer stor
 	n.mu.Lock()
 	n.wsConns[peer.DeviceID] = ws
 	n.mu.Unlock()
+	n.emit(Event{Type: "peer:presence", Payload: peer.DeviceID})
 
 	defer func() {
 		n.mu.Lock()
 		delete(n.wsConns, peer.DeviceID)
 		n.mu.Unlock()
+		n.emit(Event{Type: "peer:presence", Payload: peer.DeviceID})
 		ws.Close(websocket.StatusNormalClosure, "")
 	}()
 

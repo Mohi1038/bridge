@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bridge-connect/bridge/core/internal/discovery"
 	"github.com/bridge-connect/bridge/core/internal/relay"
 	"github.com/bridge-connect/bridge/core/internal/storage"
 	"github.com/bridge-connect/bridge/core/internal/transfer"
@@ -883,5 +884,100 @@ func TestSecurityHardeningPairCertTransferIDAndCommitApproval(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("expected 409 when committing pending_approval transfer, got %d", resp.StatusCode)
+	}
+}
+
+func TestTrustedPeerPresenceWithoutMDNS(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	mac, err := NewEngine(Config{
+		DataDir:     filepath.Join(t.TempDir(), "mac-data"),
+		DownloadDir: filepath.Join(t.TempDir(), "mac-dl"),
+		DeviceName:  "MacBook Pro",
+		OSName:      "darwin",
+		ListenAddr:  "127.0.0.1:0",
+		DisableMDNS: true,
+	})
+	if err != nil {
+		t.Fatalf("new mac engine: %v", err)
+	}
+	defer mac.Stop(ctx)
+
+	phone, err := NewEngine(Config{
+		DataDir:     filepath.Join(t.TempDir(), "phone-data"),
+		DownloadDir: filepath.Join(t.TempDir(), "phone-dl"),
+		DeviceName:  "Galaxy A14",
+		OSName:      "android",
+		ListenAddr:  "127.0.0.1:0",
+		DisableMDNS: true,
+	})
+	if err != nil {
+		t.Fatalf("new phone engine: %v", err)
+	}
+	defer phone.Stop(ctx)
+
+	if err := mac.Start(ctx); err != nil {
+		t.Fatalf("start mac: %v", err)
+	}
+	if err := phone.Start(ctx); err != nil {
+		t.Fatalf("start phone: %v", err)
+	}
+
+	// Phone scans Mac's QR code with mDNS disabled on both ends.
+	qr, err := mac.GenerateQR()
+	if err != nil {
+		t.Fatalf("generate qr: %v", err)
+	}
+	if _, err := phone.PairByQR(ctx, qr.URI); err != nil {
+		t.Fatalf("phone pair by QR: %v", err)
+	}
+
+	// Both sides must immediately mark each other online without mDNS.
+	phoneID := phone.Identity().DeviceID
+	macID := mac.Identity().DeviceID
+
+	checkOnline := func(eng *Engine, wantID string) bool {
+		for _, p := range eng.ListDiscoveredPeers() {
+			if p.DeviceID == wantID && p.Online {
+				return true
+			}
+		}
+		return false
+	}
+	if !checkOnline(mac, phoneID) {
+		t.Fatalf("expected mac to immediately report phone %s online after QR pair", phoneID[:12])
+	}
+	if !checkOnline(phone, macID) {
+		t.Fatalf("expected phone to immediately report mac %s online after QR pair", macID[:12])
+	}
+
+	// Insert a stale duplicate trusted device sharing phone's exact LastIP:Port.
+	staleID := "000000000000000000000000000000000000000000000000000000000000dead"
+	if err := mac.UpdateTrustedDevice(storage.TrustedDevice{
+		DeviceID:   staleID,
+		Name:       "Galaxy A14 (stale)",
+		OS:         "android",
+		LastIP:     "127.0.0.1",
+		Port:       phone.Identity().Port,
+		PairedAt:   time.Now().UnixMilli() - 60_000,
+		LastSeenAt: time.Now().UnixMilli() - 60_000,
+	}); err != nil {
+		t.Fatalf("insert stale device: %v", err)
+	}
+
+	// Simulate fresh restart with an empty discovery cache, then run direct trusted-peer probing.
+	freshDisc := discovery.NewService(mac.identity, mac.GetSettings().DeviceName, mac.cfg.OSName, mac.node.Port(), nil)
+	mac.mu.Lock()
+	mac.discovery = freshDisc
+	mac.mu.Unlock()
+
+	mac.probeTrustedPeers(ctx)
+
+	if !checkOnline(mac, phoneID) {
+		t.Fatalf("expected probeTrustedPeers to mark live phone %s online", phoneID[:12])
+	}
+	if checkOnline(mac, staleID) {
+		t.Fatalf("expected stale duplicate device %s to remain offline after verified TLS probe", staleID[:12])
 	}
 }
