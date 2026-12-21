@@ -8,7 +8,7 @@ RUN go mod download
 COPY core/ ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/bridge ./cmd/bridge
 
-FROM alpine:3.21
+FROM alpine:3.25
 LABEL org.opencontainers.image.source="https://github.com/Mohi1038/bridge"
 LABEL org.opencontainers.image.description="Bridge headless local-first TLS 1.3 file & device connectivity node"
 LABEL org.opencontainers.image.licenses="MIT"
