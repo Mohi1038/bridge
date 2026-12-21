@@ -2,6 +2,7 @@
   <img src="docs/assets/bridge-logo.svg" alt="Bridge Logo" width="88" height="88" />
   <h1>bridge</h1>
   <p><strong>Everything, connected.</strong><br/>Send files. Share text. Connect your devices. Privately.</p>
+  <p><a href="https://mohi1038.github.io/bridge/"><strong>Website</strong></a> &middot; <a href="https://github.com/Mohi1038/bridge/releases/latest"><strong>Download v0.2.2</strong></a> &middot; <a href="https://github.com/Mohi1038/bridge/discussions"><strong>Discussions</strong></a> &middot; <a href="docs/threat-model.md"><strong>Threat Model</strong></a></p>
 
   <p>
     <a href="https://github.com/Mohi1038/bridge/releases/latest">

@@ -94,7 +94,8 @@ Post in waves over 3–5 days (not all in one hour) so you can reply quickly to 
 **Title:** `I built Bridge — a local-first AirDrop + Scan-to-Desktop OCR + Browser Handoff app for Mac & Android (open source, zero accounts)`
 
 **Top comment:**
-> Repo & downloads: https://github.com/Mohi1038/bridge/releases/latest
+> Website & downloads: https://mohi1038.github.io/bridge/
+> Repo: https://github.com/Mohi1038/bridge
 >
 > I use a MacBook + Android phone and wanted something beyond one-off file drops:
 > - **Scan to Desktop:** scan a doc on Android with on-device offline OCR → lands as a searchable PDF in Mac Inbox (`Cmd+K` finds text inside it).

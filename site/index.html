@@ -1,0 +1,1209 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Bridge — Local-first AirDrop, OCR Inbox &amp; Browser Handoff</title>
+  <meta name="description" content="Connect macOS, Windows, Linux, and Android privately with mTLS 1.3, resumable 4 MiB SHA-256 transfers, offline OCR Scan-to-Desktop, 1.7 ms search, and zero accounts." />
+  <link rel="canonical" href="https://mohi1038.github.io/bridge/" />
+  <link rel="icon" href="assets/bridge-logo.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="assets/bridge-logo-512.png" />
+
+  <!-- OpenGraph / Social Preview -->
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Bridge — Everything, connected. Privately." />
+  <meta property="og:description" content="Local-first file transfers, offline OCR Scan-to-Desktop, browser handoff, and PIN-protected LAN sharing with mTLS 1.3. Open source, zero accounts." />
+  <meta property="og:url" content="https://mohi1038.github.io/bridge/" />
+  <meta property="og:image" content="https://mohi1038.github.io/bridge/assets/og-card.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Bridge — Everything, connected. Privately." />
+  <meta name="twitter:description" content="Local-first Mac/PC &amp; Android device layer with mTLS 1.3, offline OCR inbox, and optional zero-knowledge relay." />
+  <meta name="twitter:image" content="https://mohi1038.github.io/bridge/assets/og-card.png" />
+
+  <!-- Preload LCP video poster -->
+  <link rel="preload" as="image" href="assets/video-poster.jpg" fetchpriority="high" />
+
+  <style>
+    :root {
+      --bg: #FFFFFF;
+      --surface: #F8FAFC;
+      --surface-2: #F1F5F9;
+      --border: #E2E8F0;
+      --border-strong: #CBD5E1;
+      --ink: #0F172A;
+      --ink-2: #334155;
+      --muted: #475569;
+      --muted-2: #64748B;
+      --emerald: #16A34A;
+      --emerald-dark: #15803D;
+      --emerald-soft: #F0FDF4;
+      --emerald-bg: #DCFCE7;
+      --emerald-border: #86EFAC;
+      --blue: #1A73E8;
+      --blue-bg: #E8F0FE;
+      --blue-border: #BFDBFE;
+      --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI", Roboto, sans-serif;
+      --mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --max: 1160px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; scroll-padding-top: 72px; }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+    }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font);
+      line-height: 1.55;
+      overflow-x: clip;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: inherit; }
+    img, video { max-width: 100%; height: auto; display: block; }
+    :focus-visible {
+      outline: 2.5px solid var(--emerald);
+      outline-offset: 2px;
+      border-radius: 6px;
+    }
+
+    .container {
+      width: min(var(--max), calc(100% - 2rem));
+      margin-inline: auto;
+    }
+
+    /* Sticky Header */
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(255, 255, 255, 0.94);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-bar {
+      height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.6rem;
+      text-decoration: none;
+      font-size: 1.2rem;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+    }
+    .brand img { width: 28px; height: 28px; border-radius: 7px; }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 1.4rem;
+    }
+    .nav-links a {
+      text-decoration: none;
+      font-size: 0.94rem;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .nav-links a:hover { color: var(--ink); }
+    .nav-cta {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.5rem 0.95rem;
+      border-radius: 999px;
+      background: var(--ink);
+      color: #FFFFFF;
+      text-decoration: none;
+      font-size: 0.9rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .nav-cta:hover { background: #1E293B; }
+    @media (max-width: 760px) {
+      .nav-links { display: none; }
+    }
+
+    /* Hero */
+    .hero {
+      padding: 3.5rem 0 2.5rem;
+      text-align: center;
+      background-image: radial-gradient(#E2E8F0 1.1px, transparent 1.1px);
+      background-size: 32px 32px;
+      border-bottom: 1px solid var(--border);
+    }
+    .hero-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.4rem 0.9rem;
+      border-radius: 999px;
+      background: var(--emerald-soft);
+      border: 1px solid var(--emerald-border);
+      color: var(--emerald-dark);
+      font-size: 0.85rem;
+      font-weight: 700;
+      margin-bottom: 1.25rem;
+      text-decoration: none;
+    }
+    .badge-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--emerald);
+    }
+    .hero h1 {
+      margin: 0 auto 0.9rem;
+      max-width: 18ch;
+      font-size: clamp(2.4rem, 5.5vw, 4.1rem);
+      font-weight: 850;
+      letter-spacing: -0.04em;
+      line-height: 1.06;
+    }
+    .hero-sub {
+      margin: 0 auto 1.8rem;
+      max-width: 60ch;
+      font-size: clamp(1.05rem, 1.8vw, 1.25rem);
+      color: var(--muted);
+    }
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 0.85rem;
+      margin-bottom: 2.5rem;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.5rem;
+      min-block-size: 46px;
+      padding: 0.7rem 1.35rem;
+      border-radius: 12px;
+      font-size: 0.98rem;
+      font-weight: 700;
+      text-decoration: none;
+      border: 1.5px solid transparent;
+      cursor: pointer;
+    }
+    .btn-primary {
+      background: var(--ink);
+      color: #FFFFFF;
+    }
+    .btn-primary:hover { background: #1E293B; }
+    .btn-secondary {
+      background: var(--bg);
+      color: var(--ink);
+      border-color: var(--border-strong);
+    }
+    .btn-secondary:hover { background: var(--surface); }
+
+    /* Video Player Frame */
+    .video-shell {
+      position: relative;
+      max-width: 1020px;
+      margin: 0 auto;
+      border-radius: 20px;
+      border: 1.5px solid var(--border-strong);
+      outline: 8px solid var(--surface-2);
+      overflow: hidden;
+      background: var(--bg);
+    }
+    .video-shell video {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: var(--bg);
+    }
+    .play-overlay {
+      position: absolute;
+      inset: 0 0 56px 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(15, 23, 42, 0.06);
+      border: 0;
+      cursor: pointer;
+      padding: 0;
+    }
+    .play-overlay[hidden] { display: none; }
+    .play-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.65rem;
+      padding: 0.9rem 1.5rem;
+      border-radius: 999px;
+      background: var(--ink);
+      color: #FFFFFF;
+      font-family: var(--font);
+      font-size: 1rem;
+      font-weight: 700;
+      border: 2px solid #FFFFFF;
+    }
+    .play-overlay:hover .play-pill { background: var(--emerald-dark); }
+    @media (max-width: 540px) {
+      .play-overlay { inset: 0 0 42px 0; }
+      .play-pill { padding: 0.55rem 1rem; font-size: 0.84rem; gap: 0.45rem; }
+    }
+    .video-caption {
+      margin: 1.1rem auto 0;
+      font-size: 0.88rem;
+      color: var(--muted-2);
+    }
+
+    /* Sections */
+    .section {
+      padding: 4.5rem 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .section.alt { background: var(--surface); }
+    .section-head {
+      text-align: center;
+      max-width: 680px;
+      margin: 0 auto 2.5rem;
+    }
+    .eyebrow {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--emerald-dark);
+      margin-bottom: 0.5rem;
+    }
+    .section h2 {
+      margin: 0 0 0.65rem;
+      font-size: clamp(1.8rem, 3.2vw, 2.5rem);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.15;
+    }
+    .section-head p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 1.05rem;
+    }
+
+    /* Accessible Tabs (Modern Web Guidance) */
+    .tabs {
+      max-width: 900px;
+      margin: 0 auto;
+    }
+    .tablist {
+      display: flex;
+      gap: 0.25rem;
+      overflow-x: auto;
+      scroll-snap-type: inline proximity;
+      border-bottom: 1.5px solid var(--border);
+      scrollbar-width: none;
+    }
+    .tablist::-webkit-scrollbar { display: none; }
+    .tablist button[role="tab"] {
+      position: relative;
+      flex: none;
+      scroll-snap-align: start;
+      appearance: none;
+      background: transparent;
+      border: 0;
+      padding: 0.85rem 1.25rem;
+      font-family: var(--font);
+      font-size: 0.96rem;
+      font-weight: 600;
+      color: var(--muted);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .tablist button[role="tab"]:hover { color: var(--ink); }
+    .tablist button[role="tab"][aria-selected="true"] {
+      color: var(--emerald-dark);
+    }
+    .tablist button[role="tab"][aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      border-block-end: 3px solid var(--emerald);
+    }
+
+    .panels-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      margin-top: 1.25rem;
+    }
+    /* No padding, border, margin, or background on [role="tabpanel"] itself */
+    .panels-grid > [role="tabpanel"] {
+      grid-area: 1 / 1;
+      min-width: 0;
+    }
+    .panel-card {
+      background: var(--bg);
+      border: 1.5px solid var(--border);
+      border-radius: 18px;
+      padding: 1.75rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.15rem;
+      min-width: 0;
+    }
+    .panel-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+    }
+    .panel-title {
+      margin: 0 0 0.25rem;
+      font-size: 1.3rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+    .panel-desc {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+    .panel-note {
+      font-size: 0.88rem;
+      color: var(--muted);
+      margin: 0;
+    }
+    .panel-note a { color: var(--blue); text-decoration: none; font-weight: 600; }
+    .panel-note a:hover { text-decoration: underline; }
+
+    /* Copyable command blocks (Modern Web Guidance copy-button) */
+    .copyable {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      background: var(--ink);
+      color: #F8FAFC;
+      border-radius: 12px;
+      padding: 0.8rem 0.95rem;
+      min-width: 0;
+      max-width: 100%;
+    }
+    .copyable pre {
+      margin: 0;
+      flex: 1;
+      min-width: 0;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 0.88rem;
+      line-height: 1.5;
+    }
+    .copy {
+      position: relative;
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+    }
+    .copy-button {
+      min-inline-size: 36px;
+      min-block-size: 36px;
+      padding: 0 0.65rem;
+      border-radius: 8px;
+      border: 1px solid #334155;
+      background: #1E293B;
+      color: #F8FAFC;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.35rem;
+      cursor: pointer;
+      font-family: var(--font);
+      font-size: 0.8rem;
+      font-weight: 600;
+    }
+    .copy-button:hover { background: #334155; }
+    .copy-button .icon-check { display: none; color: #4ADE80; }
+    .copy-button[data-copied] .icon-copy { display: none; }
+    .copy-button[data-copied] .icon-check { display: inline-flex; }
+    .copy-button[data-copied] { border-color: #22C55E; }
+    .copy-button[data-failed] { border-color: #EF4444; }
+    .tip {
+      position: absolute;
+      inset-block-end: calc(100% + 6px);
+      inset-inline-end: 0;
+      padding: 0.25rem 0.55rem;
+      border-radius: 6px;
+      background: var(--emerald-dark);
+      color: #FFFFFF;
+      font-size: 0.75rem;
+      font-weight: 700;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.15s ease;
+    }
+    .copy-button[data-copied] + .tip { opacity: 1; background: var(--emerald-dark); }
+    .copy-button[data-failed] + .tip { opacity: 1; background: #B91C1C; }
+
+    /* Screenshots & Features */
+    .shots-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 1.5rem;
+      margin-bottom: 2.5rem;
+    }
+    @media (max-width: 960px) {
+      .shots-grid { grid-template-columns: 1fr; }
+    }
+    .shot-card {
+      background: var(--bg);
+      border: 1.5px solid var(--border);
+      border-radius: 18px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .shot-card img {
+      width: 100%;
+      aspect-ratio: 16 / 10;
+      object-fit: cover;
+      border-bottom: 1px solid var(--border);
+    }
+    .shot-body { padding: 1.2rem 1.3rem 1.35rem; }
+    .shot-body h3 {
+      margin: 0 0 0.35rem;
+      font-size: 1.08rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+    .shot-body p {
+      margin: 0;
+      font-size: 0.92rem;
+      color: var(--muted);
+    }
+
+    .features-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 1.15rem;
+    }
+    @media (max-width: 900px) {
+      .features-grid { grid-template-columns: repeat(2, 1fr); }
+    }
+    @media (max-width: 600px) {
+      .features-grid { grid-template-columns: 1fr; }
+    }
+    .feat-box {
+      background: var(--bg);
+      border: 1.5px solid var(--border);
+      border-radius: 14px;
+      padding: 1.25rem;
+    }
+    .feat-box h3 {
+      margin: 0 0 0.3rem;
+      font-size: 1rem;
+      font-weight: 750;
+    }
+    .feat-box p {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+
+    /* Responsive Comparison Table (Modern Web Guidance responsive-table) */
+    .table-wrapper {
+      overflow: auto;
+      max-inline-size: 100%;
+      border: 1.5px solid var(--border);
+      border-radius: 18px;
+      background: var(--bg);
+      container-type: inline-size;
+    }
+    .compare-table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      font-size: 0.95rem;
+    }
+    .compare-table caption {
+      text-align: left;
+      padding: 1rem 1.25rem 0.5rem;
+      font-weight: 700;
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+    .compare-table thead {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 1;
+      background: var(--surface);
+    }
+    .compare-table th,
+    .compare-table td {
+      padding: 0.95rem 1.15rem;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: top;
+    }
+    .compare-table tbody tr:last-child th,
+    .compare-table tbody tr:last-child td { border-bottom: 0; }
+    .compare-table tbody th {
+      position: sticky;
+      inset-inline-start: 0;
+      background: var(--bg);
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .compare-table .col-bridge {
+      background: var(--emerald-soft);
+      color: var(--emerald-dark);
+      font-weight: 700;
+    }
+    .compare-table thead .col-bridge { background: var(--emerald-bg); }
+    .yes { color: var(--emerald-dark); font-weight: 700; }
+    .no { color: var(--muted-2); }
+
+    @container (width < 680px) {
+      .compare-table,
+      .compare-table caption,
+      .compare-table thead,
+      .compare-table tbody,
+      .compare-table tr,
+      .compare-table th,
+      .compare-table td { display: block; }
+      .compare-table thead { display: none; }
+      .compare-table tbody tr {
+        margin: 0.75rem;
+        border: 1.5px solid var(--border);
+        border-radius: 12px;
+        overflow: hidden;
+      }
+      .compare-table tbody th {
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 2;
+        background: var(--surface);
+        border-bottom: 1px solid var(--border);
+      }
+      .compare-table td {
+        border-bottom: 1px solid var(--border);
+      }
+      .compare-table {
+        --label-2: "Bridge";
+        --label-3: "AirDrop";
+        --label-4: "LocalSend";
+        --label-5: "KDE Connect";
+      }
+      .compare-table td:nth-child(2)::before { content: var(--label-2) ": "; font-weight: 700; }
+      .compare-table td:nth-child(3)::before { content: var(--label-3) ": "; font-weight: 600; color: var(--muted); }
+      .compare-table td:nth-child(4)::before { content: var(--label-4) ": "; font-weight: 600; color: var(--muted); }
+      .compare-table td:nth-child(5)::before { content: var(--label-5) ": "; font-weight: 600; color: var(--muted); }
+    }
+
+    /* Security Strip */
+    .sec-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 1rem;
+      margin-bottom: 2rem;
+    }
+    @media (max-width: 900px) {
+      .sec-grid { grid-template-columns: repeat(2, 1fr); }
+    }
+    @media (max-width: 560px) {
+      .sec-grid { grid-template-columns: 1fr; }
+    }
+    .sec-card {
+      background: var(--bg);
+      border: 1.5px solid var(--border);
+      border-radius: 14px;
+      padding: 1.2rem;
+    }
+    .sec-k {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--emerald-dark);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-bottom: 0.35rem;
+    }
+    .sec-card p {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+    .verify-box {
+      max-width: 780px;
+      margin: 0 auto;
+    }
+    .verify-links {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 1rem;
+      margin-top: 1.25rem;
+      font-size: 0.92rem;
+      font-weight: 600;
+    }
+    .verify-links a {
+      color: var(--blue);
+      text-decoration: none;
+    }
+    .verify-links a:hover { text-decoration: underline; }
+
+    /* Footer */
+    footer {
+      padding: 2.5rem 0;
+      text-align: center;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 1.25rem;
+      margin-bottom: 0.75rem;
+    }
+    .footer-links a {
+      color: var(--ink-2);
+      text-decoration: none;
+      font-weight: 600;
+    }
+    .footer-links a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-bar">
+      <a class="brand" href="#">
+        <img src="assets/bridge-logo.svg" width="28" height="28" alt="" />
+        <span>bridge</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#demo">Demo</a>
+        <a href="#download">Download</a>
+        <a href="#features">Features</a>
+        <a href="#compare">Compare</a>
+        <a href="#security">Security</a>
+      </nav>
+      <a class="nav-cta" href="https://github.com/Mohi1038/bridge">
+        <span>GitHub</span>
+        <span aria-hidden="true">&#8599;</span>
+      </a>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero + Full HD 1080p Video -->
+    <section class="hero" id="demo">
+      <div class="container">
+        <a class="hero-badge" href="https://github.com/Mohi1038/bridge/releases/tag/v0.2.2">
+          <span class="badge-dot" aria-hidden="true"></span>
+          <span>v0.2.2 &middot; MIT Open Source &middot; Zero Accounts</span>
+        </a>
+        <h1>Everything, connected. Privately.</h1>
+        <p class="hero-sub">
+          A local-first device layer for <strong>macOS, Windows, Linux &amp; Android</strong> with mutual TLS 1.3,
+          resumable 4 MiB SHA-256 transfers, offline OCR Scan-to-Desktop, 1.7 ms search, and loopback browser handoff.
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="#download">Download v0.2.2</a>
+          <a class="btn btn-secondary" href="https://github.com/Mohi1038/bridge">View Source on GitHub</a>
+        </div>
+
+        <div class="video-shell">
+          <video id="hero-video" controls playsinline width="1920" height="1080" poster="assets/video-poster.jpg" preload="metadata">
+            <source src="assets/bridge-demo.mp4" type="video/mp4" />
+            Your browser does not support HTML video. Download <a href="assets/bridge-demo.mp4">bridge-demo.mp4</a>.
+          </video>
+          <button type="button" class="play-overlay" id="play-overlay" aria-label="Play Bridge 1080p product demo video">
+            <span class="play-pill">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+              <span>Watch 20s Demo (1080p)</span>
+            </span>
+          </button>
+        </div>
+        <p class="video-caption">1920&times;1080 &middot; 30 fps &middot; 1.3 MB &middot; 4 MiB chunked transfer &rarr; Offline OCR scan &rarr; 1.7 ms <code>&#8984;K</code> preview &rarr; Browser Handoff &amp; Guest Web Share</p>
+      </div>
+    </section>
+
+    <!-- Download Tabs + Copy Commands -->
+    <section class="section" id="download">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Download v0.2.2</span>
+          <h2>Install on every device you own</h2>
+          <p>Signed provenance attestations, SHA-256 checksums, zero telemetry, and no account sign-up.</p>
+        </div>
+
+        <div class="tabs" id="download-tabs">
+          <div class="tablist" focusgroup="tablist nomemory" role="tablist" aria-label="Download Bridge by platform">
+            <button type="button" id="tab-macos" role="tab" aria-selected="true" focusgroupstart>macOS</button>
+            <button type="button" id="tab-windows" role="tab" aria-selected="false">Windows</button>
+            <button type="button" id="tab-linux" role="tab" aria-selected="false">Linux &amp; Docker</button>
+            <button type="button" id="tab-android" role="tab" aria-selected="false">Android</button>
+            <button type="button" id="tab-extension" role="tab" aria-selected="false">Browser Extension</button>
+          </div>
+
+          <div class="panels-grid">
+            <!-- macOS -->
+            <div role="tabpanel" aria-labelledby="tab-macos" tabindex="0">
+              <div class="panel-card">
+                <div class="panel-top">
+                  <div>
+                    <h3 class="panel-title">macOS Universal (Apple Silicon &amp; Intel)</h3>
+                    <p class="panel-desc">Install via the official Homebrew tap or download the universal zip archive.</p>
+                  </div>
+                  <a class="btn btn-primary" href="https://github.com/Mohi1038/bridge/releases/download/v0.2.2/Bridge-v0.2.2-macos-universal.zip">Download .zip</a>
+                </div>
+                <div class="copyable">
+                  <pre><code id="cmd-brew">brew tap Mohi1038/tap &amp;&amp; brew install --cask bridge</code></pre>
+                  <span class="copy">
+                    <button type="button" class="copy-button" command="--copy" commandfor="cmd-brew" aria-label="Copy Homebrew install command">
+                      <svg class="icon-copy" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                      <svg class="icon-check" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+                    </button>
+                    <span class="tip" role="status"></span>
+                  </span>
+                </div>
+                <p class="panel-note">Tip: Newer Homebrew versions may ask you to run <code>brew trust mohi1038/tap</code> once. Direct zip downloads aren&rsquo;t Apple-notarized yet; the tap removes quarantine automatically.</p>
+              </div>
+            </div>
+
+            <!-- Windows -->
+            <div role="tabpanel" aria-labelledby="tab-windows" hidden="until-found">
+              <div class="panel-card">
+                <div class="panel-top">
+                  <div>
+                    <h3 class="panel-title">Windows (x64 Portable Executable)</h3>
+                    <p class="panel-desc">Native Win32 clipboard guards, Wails desktop UI, and SHA-256 verification.</p>
+                  </div>
+                  <a class="btn btn-primary" href="https://github.com/Mohi1038/bridge/releases/download/v0.2.2/Bridge-v0.2.2-windows-amd64.exe">Download .exe</a>
+                </div>
+                <div class="copyable">
+                  <pre><code id="cmd-win">gh attestation verify Bridge-v0.2.2-windows-amd64.exe --repo Mohi1038/bridge</code></pre>
+                  <span class="copy">
+                    <button type="button" class="copy-button" command="--copy" commandfor="cmd-win" aria-label="Copy Windows attestation verification command">
+                      <svg class="icon-copy" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                      <svg class="icon-check" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+                    </button>
+                    <span class="tip" role="status"></span>
+                  </span>
+                </div>
+                <p class="panel-note">WinGet <code>1.6.0</code> manifests are ready in <a href="https://github.com/Mohi1038/bridge/tree/main/packaging/winget">packaging/winget</a>. Windows SmartScreen may warn on unsigned binaries.</p>
+              </div>
+            </div>
+
+            <!-- Linux & Docker -->
+            <div role="tabpanel" aria-labelledby="tab-linux" hidden="until-found">
+              <div class="panel-card">
+                <div class="panel-top">
+                  <div>
+                    <h3 class="panel-title">Linux Desktop &amp; Multi-Arch Docker Peer / Relay</h3>
+                    <p class="panel-desc">Run the desktop app on amd64 or self-host the zero-knowledge TLS 1.3 passthrough relay on amd64/arm64.</p>
+                  </div>
+                  <a class="btn btn-primary" href="https://github.com/Mohi1038/bridge/releases/download/v0.2.2/Bridge-v0.2.2-linux-amd64.tar.gz">Download .tar.gz</a>
+                </div>
+                <div class="copyable">
+                  <pre><code id="cmd-docker">docker run -d --name bridge-relay -p 8443:8443 ghcr.io/mohi1038/bridge:latest -relay-server :8443</code></pre>
+                  <span class="copy">
+                    <button type="button" class="copy-button" command="--copy" commandfor="cmd-docker" aria-label="Copy Docker relay command">
+                      <svg class="icon-copy" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                      <svg class="icon-check" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+                    </button>
+                    <span class="tip" role="status"></span>
+                  </span>
+                </div>
+                <p class="panel-note">The relay splices opaque end-to-end mTLS byte streams and never terminates inner device TLS or writes files to disk.</p>
+              </div>
+            </div>
+
+            <!-- Android -->
+            <div role="tabpanel" aria-labelledby="tab-android" hidden="until-found">
+              <div class="panel-card">
+                <div class="panel-top">
+                  <div>
+                    <h3 class="panel-title">Android (Signed Release APK)</h3>
+                    <p class="panel-desc">Full Kotlin + Compose app with QR pairing, Scan-to-Desktop offline OCR, and PIN-protected LAN Web Share.</p>
+                  </div>
+                  <a class="btn btn-primary" href="https://github.com/Mohi1038/bridge/releases/download/v0.2.2/Bridge-v0.2.2-android.apk">Download APK</a>
+                </div>
+                <div class="copyable">
+                  <pre><code id="cmd-apk">gh attestation verify Bridge-v0.2.2-android.apk --repo Mohi1038/bridge</code></pre>
+                  <span class="copy">
+                    <button type="button" class="copy-button" command="--copy" commandfor="cmd-apk" aria-label="Copy Android APK attestation command">
+                      <svg class="icon-copy" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                      <svg class="icon-check" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+                    </button>
+                    <span class="tip" role="status"></span>
+                  </span>
+                </div>
+                <p class="panel-note">Auto-update with <a href="https://github.com/Mohi1038/bridge/blob/main/docs/bridge-obtainium.json">Obtainium JSON config</a>. Document scanning uses Play Services ML Kit OCR; core mTLS transfer works without Play Services.</p>
+              </div>
+            </div>
+
+            <!-- Browser Extension -->
+            <div role="tabpanel" aria-labelledby="tab-extension" hidden="until-found">
+              <div class="panel-card">
+                <div class="panel-top">
+                  <div>
+                    <h3 class="panel-title">Chromium Extension (Manifest V3)</h3>
+                    <p class="panel-desc">One-click tab, link, and text excerpt handoff for Chrome, Brave, Edge, Arc &amp; Vivaldi.</p>
+                  </div>
+                  <a class="btn btn-primary" href="https://github.com/Mohi1038/bridge/releases/download/v0.2.2/Bridge-v0.2.2-browser-extension.zip">Download .zip</a>
+                </div>
+                <div class="copyable">
+                  <pre><code id="cmd-ext">unzip Bridge-v0.2.2-browser-extension.zip -d bridge-extension</code></pre>
+                  <span class="copy">
+                    <button type="button" class="copy-button" command="--copy" commandfor="cmd-ext" aria-label="Copy extension unzip command">
+                      <svg class="icon-copy" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                      <svg class="icon-check" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+                    </button>
+                    <span class="tip" role="status"></span>
+                  </span>
+                </div>
+                <p class="panel-note">Load unpacked in <code>chrome://extensions</code>. Strictly restricted to <code>http://127.0.0.1/*</code> &mdash; read the <a href="https://github.com/Mohi1038/bridge/blob/main/docs/chrome-web-store.md#privacy-policy">privacy policy</a>.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Product Preview & Features -->
+    <section class="section alt" id="features">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Product Preview</span>
+          <h2>Beyond one-off file drops</h2>
+          <p>Everything lands in one fast, searchable, local-first workspace shared strictly between your devices.</p>
+        </div>
+
+        <div class="shots-grid">
+          <article class="shot-card">
+            <img src="assets/screenshot-desktop-inbox.png" width="1440" height="900" loading="lazy" alt="Bridge Desktop Inbox and Cmd+K Universal Search showing 1.7 ms SQLite FTS5 results" />
+            <div class="shot-body">
+              <h3>Universal Search (<code>&#8984;K</code>)</h3>
+              <p>Pure-Go SQLite FTS5 finds OCR text inside scanned PDFs, transfers, clipboard clips, and handoffs in 1.7 ms across 10k items.</p>
+            </div>
+          </article>
+          <article class="shot-card">
+            <img src="assets/screenshot-scan-transfer.png" width="1440" height="900" loading="lazy" alt="Bridge Scan-to-Desktop offline OCR and 4 MiB resumable SHA-256 transfer between Mac and Pixel 9" />
+            <div class="shot-body">
+              <h3>Scan-to-Desktop &amp; Transfers</h3>
+              <p>Scan receipts or notes on Android with offline OCR and stream files in resumable 4 MiB SHA-256 verified chunks.</p>
+            </div>
+          </article>
+          <article class="shot-card">
+            <img src="assets/screenshot-webshare.png" width="1440" height="900" loading="lazy" alt="Bridge Temporary LAN Web Share QR link with PIN authentication for guest browsers" />
+            <div class="shot-body">
+              <h3>Guest &amp; iOS Web Share</h3>
+              <p>Share files with any browser via an expiring PIN-protected QR link using HMAC HttpOnly cookies and 5/min rate limiting.</p>
+            </div>
+          </article>
+        </div>
+
+        <div class="features-grid">
+          <div class="feat-box">
+            <h3>Direct LAN + VPN First</h3>
+            <p>Connects over local Wi-Fi first and detects Tailscale/WireGuard subnets automatically.</p>
+          </div>
+          <div class="feat-box">
+            <h3>Zero-Knowledge Relay</h3>
+            <p>Optional self-hostable Docker relay splices opaque mTLS 1.3 streams without storing files or decrypting content.</p>
+          </div>
+          <div class="feat-box">
+            <h3>Loopback Browser Handoff</h3>
+            <p>Send active tabs, links, and selected text over <code>127.0.0.1</code> Bearer auth with non-loopback rejection.</p>
+          </div>
+          <div class="feat-box">
+            <h3>Clipboard Secret Blocking</h3>
+            <p>Optional clipboard sync automatically filters OTP codes and password-manager secrets.</p>
+          </div>
+          <div class="feat-box">
+            <h3>Read-Only Remote Browse</h3>
+            <p>Opt-in <code>/v1/browse/*</code> lets paired devices safely view shared folders with strict path confinement.</p>
+          </div>
+          <div class="feat-box">
+            <h3>Automation Rules</h3>
+            <p>Route incoming scans and files into subfolders safely confined inside your download directory.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Responsive Comparison Table -->
+    <section class="section" id="compare">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">How Bridge Compares</span>
+          <h2>Built for mixed Mac/PC + Android setups</h2>
+          <p>Keep Apple-style speed without getting locked into one vendor or sacrificing end-to-end security.</p>
+        </div>
+
+        <div tabindex="0" role="region" aria-labelledby="compare-caption" class="table-wrapper">
+          <table class="compare-table">
+            <caption id="compare-caption">Feature comparison: Bridge vs AirDrop, LocalSend, and KDE Connect</caption>
+            <thead>
+              <tr>
+                <th scope="col">Capability</th>
+                <th scope="col" class="col-bridge">Bridge</th>
+                <th scope="col">AirDrop</th>
+                <th scope="col">LocalSend</th>
+                <th scope="col">KDE Connect</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">macOS / Windows / Linux / Android</th>
+                <td class="col-bridge"><span class="yes">&#10003; All four</span></td>
+                <td><span class="no">Apple only</span></td>
+                <td><span class="yes">&#10003; All + iOS</span></td>
+                <td><span class="yes">&#10003; All + iOS</span></td>
+              </tr>
+              <tr>
+                <th scope="row">Scan-to-Desktop offline OCR</th>
+                <td class="col-bridge"><span class="yes">&#10003; Built-in</span></td>
+                <td><span class="no">No</span></td>
+                <td><span class="no">No</span></td>
+                <td><span class="no">No</span></td>
+              </tr>
+              <tr>
+                <th scope="row">Searchable Inbox (FTS5 <code>&#8984;K</code>)</th>
+                <td class="col-bridge"><span class="yes">&#10003; 1.7 ms</span></td>
+                <td><span class="no">No</span></td>
+                <td><span class="no">No</span></td>
+                <td><span class="no">No</span></td>
+              </tr>
+              <tr>
+                <th scope="row">Resumable 4 MiB SHA-256 chunks</th>
+                <td class="col-bridge"><span class="yes">&#10003; Yes</span></td>
+                <td><span class="no">No</span></td>
+                <td><span class="no">No</span></td>
+                <td><span class="no">No</span></td>
+              </tr>
+              <tr>
+                <th scope="row">mTLS 1.3 + SPKI pinning + SAS</th>
+                <td class="col-bridge"><span class="yes">&#10003; Default</span></td>
+                <td>Proprietary</td>
+                <td>TLS (trust prompt)</td>
+                <td>TLS</td>
+              </tr>
+              <tr>
+                <th scope="row">Guest / iOS Browser Drop QR</th>
+                <td class="col-bridge"><span class="yes">&#10003; PIN + HMAC</span></td>
+                <td><span class="no">No</span></td>
+                <td><span class="yes">&#10003; Web send</span></td>
+                <td><span class="no">No</span></td>
+              </tr>
+              <tr>
+                <th scope="row">Self-hosted zero-knowledge relay</th>
+                <td class="col-bridge"><span class="yes">&#10003; Docker</span></td>
+                <td><span class="no">No</span></td>
+                <td><span class="no">LAN only</span></td>
+                <td><span class="no">LAN only</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Security & Verification -->
+    <section class="section alt" id="security">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Security &amp; Provenance</span>
+          <h2>Cryptographically pinned, independently verifiable</h2>
+          <p>No accounts, no cloud storage, and every release artifact ships with SLSA build provenance attestations.</p>
+        </div>
+
+        <div class="sec-grid">
+          <div class="sec-card">
+            <div class="sec-k">mTLS 1.3 + P-256</div>
+            <p>Mutual device authentication with <code>bridge://&lt;spki-sha256&gt;</code> SAN binding and SPKI pinning across renewals.</p>
+          </div>
+          <div class="sec-card">
+            <div class="sec-k">X25519MLKEM768</div>
+            <p>Post-quantum hybrid key exchange enabled in Go 1.26 alongside explicit 6-digit SAS manual pairing verification.</p>
+          </div>
+          <div class="sec-card">
+            <div class="sec-k">Path &amp; Loopback Guards</div>
+            <p>Strict <code>transferId</code> validation, confined automation/handoff paths, and loopback-only extension requests.</p>
+          </div>
+          <div class="sec-card">
+            <div class="sec-k">SLSA Provenance</div>
+            <p>SHA-pinned GitHub Actions, <code>go test -race</code>, <code>govulncheck</code>, and Private Vulnerability Reporting enabled.</p>
+          </div>
+        </div>
+
+        <div class="verify-box">
+          <div class="copyable">
+            <pre><code id="cmd-verify">shasum -a 256 -c SHA256SUMS</code></pre>
+            <span class="copy">
+              <button type="button" class="copy-button" command="--copy" commandfor="cmd-verify" aria-label="Copy SHA-256 verification command">
+                <svg class="icon-copy" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                <svg class="icon-check" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+              </button>
+              <span class="tip" role="status"></span>
+            </span>
+          </div>
+          <div class="verify-links">
+            <a href="https://github.com/Mohi1038/bridge/blob/main/docs/threat-model.md">Threat Model</a>
+            <a href="https://github.com/Mohi1038/bridge/blob/main/SECURITY.md">Security Policy</a>
+            <a href="https://github.com/Mohi1038/bridge/releases/download/v0.2.2/SHA256SUMS">SHA256SUMS (v0.2.2)</a>
+            <a href="https://github.com/Mohi1038/bridge/blob/main/CHANGELOG.md">Changelog</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container">
+      <div class="footer-links">
+        <a href="https://github.com/Mohi1038/bridge">GitHub</a>
+        <a href="https://github.com/Mohi1038/bridge/releases/latest">Releases</a>
+        <a href="https://github.com/Mohi1038/bridge/discussions">Discussions</a>
+        <a href="https://github.com/Mohi1038/bridge/blob/main/docs/chrome-web-store.md#privacy-policy">Privacy Policy</a>
+        <a href="https://github.com/Mohi1038/bridge/blob/main/LICENSE">MIT License</a>
+      </div>
+      <p style="margin:0">Bridge &mdash; local-first, zero accounts, zero telemetry. Built in the open.</p>
+    </div>
+  </footer>
+
+  <script>
+    // Hero video play overlay (user-initiated playback, no blind autoplay)
+    const video = document.getElementById('hero-video');
+    const playOverlay = document.getElementById('play-overlay');
+    if (video && playOverlay) {
+      playOverlay.addEventListener('click', () => {
+        playOverlay.hidden = true;
+        video.play().catch(() => { playOverlay.hidden = false; });
+      });
+      video.addEventListener('play', () => { playOverlay.hidden = true; });
+    }
+
+    // Accessible Tabs (focusgroup + keyboard fallback + hidden="until-found" beforematch sync)
+    const tablist = document.querySelector('#download-tabs .tablist');
+    const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+    const panels = Array.from(document.querySelectorAll('#download-tabs [role="tabpanel"]'));
+
+    function selectTab(selected, moveFocus = false) {
+      for (const tab of tabs) {
+        const active = tab === selected;
+        tab.ariaSelected = String(active);
+        tab.tabIndex = active ? 0 : -1;
+        tab.toggleAttribute('focusgroupstart', active);
+      }
+      for (const panel of panels) {
+        const match = panel.getAttribute('aria-labelledby') === selected.id;
+        if (match) {
+          panel.removeAttribute('hidden');
+          panel.tabIndex = 0;
+        } else {
+          panel.hidden = 'until-found';
+          panel.removeAttribute('tabindex');
+        }
+      }
+      selected.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      if (moveFocus) selected.focus();
+    }
+
+    tabs.forEach((tab, index) => {
+      tab.tabIndex = index === 0 ? 0 : -1;
+      tab.addEventListener('click', () => selectTab(tab));
+    });
+
+    tablist.addEventListener('keydown', (event) => {
+      const idx = tabs.indexOf(document.activeElement);
+      if (idx === -1) return;
+      let next = null;
+      if (event.key === 'ArrowRight') next = (idx + 1) % tabs.length;
+      else if (event.key === 'ArrowLeft') next = (idx - 1 + tabs.length) % tabs.length;
+      else if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = tabs.length - 1;
+      if (next !== null) {
+        event.preventDefault();
+        selectTab(tabs[next], true);
+      }
+    });
+
+    panels.forEach((panel) => {
+      panel.addEventListener('beforematch', () => {
+        const tab = document.getElementById(panel.getAttribute('aria-labelledby'));
+        if (tab) selectTab(tab);
+      });
+    });
+
+    // Copy buttons (Invoker Commands + CommandEvent fallback + VoiceOver repeat dedupe)
+    const timers = new WeakMap();
+    let lastMessage = '';
+
+    function legacyCopy(text) {
+      const previousFocus = document.activeElement;
+      const field = Object.assign(document.createElement('textarea'), { value: text });
+      field.setAttribute('readonly', '');
+      field.style.cssText = 'position:fixed;inset-block-start:0;opacity:0';
+      document.body.append(field);
+      field.select();
+      try {
+        return document.execCommand('copy');
+      } finally {
+        field.remove();
+        previousFocus?.focus({ preventScroll: true });
+      }
+    }
+
+    function report(button, ok) {
+      const tip = button.nextElementSibling;
+      clearTimeout(timers.get(button));
+      button.removeAttribute('data-copied');
+      button.removeAttribute('data-failed');
+      let message = ok ? 'Copied' : 'Copy failed';
+      if (message === lastMessage) message += '\u00A0';
+      lastMessage = message;
+      tip.textContent = '';
+      void button.offsetWidth;
+      button.setAttribute(ok ? 'data-copied' : 'data-failed', '');
+      requestAnimationFrame(() => { tip.textContent = message; });
+      timers.set(button, setTimeout(() => {
+        button.removeAttribute('data-copied');
+        button.removeAttribute('data-failed');
+        tip.textContent = '';
+      }, 2000));
+    }
+
+    async function copy(button, target) {
+      const text = target.matches('input, textarea') ? target.value : target.innerText.trim();
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        report(button, true);
+      } catch {
+        if (legacyCopy(text)) report(button, true);
+        else report(button, false);
+      }
+    }
+
+    if ('CommandEvent' in window) {
+      document.addEventListener('command', (event) => {
+        if (event.command === '--copy') copy(event.source, event.target);
+      }, true);
+    } else {
+      document.addEventListener('click', (event) => {
+        if (event.defaultPrevented) return;
+        const button = event.target.closest('button[command="--copy"]');
+        if (!button) return;
+        const target = document.getElementById(button.getAttribute('commandfor'));
+        if (target) copy(button, target);
+      });
+    }
+  </script>
+</body>
+</html>
