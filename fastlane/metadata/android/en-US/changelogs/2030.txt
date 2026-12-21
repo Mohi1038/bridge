@@ -1,0 +1,5 @@
+- Fix Android QR and manual pairing by capturing verified peer TLS certificates directly during handshake.
+- Add inline Open and Copy buttons on Inbox cards and show both saved path and OCR text in detail view.
+- Redesign Settings with spacious grouped cards, clean tab bar, copyable fingerprint, and overlap-free switches.
+- Fix Mac online-presence detection and native macOS file/folder pickers.
+- Upgrade Android dependencies to AGP 9.1.1, Kotlin 2.2.10, Compose BOM 2026.12.00, OkHttp 5.5.1.

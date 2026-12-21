@@ -2,7 +2,7 @@
   <img src="docs/assets/bridge-logo.svg" alt="Bridge Logo" width="88" height="88" />
   <h1>bridge</h1>
   <p><strong>Everything, connected.</strong><br/>Send files. Share text. Connect your devices. Privately.</p>
-  <p><a href="https://mohi1038.github.io/bridge/"><strong>Website</strong></a> &middot; <a href="https://github.com/Mohi1038/bridge/releases/latest"><strong>Download v0.2.2</strong></a> &middot; <a href="https://github.com/Mohi1038/bridge/discussions"><strong>Discussions</strong></a> &middot; <a href="docs/threat-model.md"><strong>Threat Model</strong></a></p>
+  <p><a href="https://mohi1038.github.io/bridge/"><strong>Website</strong></a> &middot; <a href="https://github.com/Mohi1038/bridge/releases/latest"><strong>Download v0.2.3</strong></a> &middot; <a href="https://github.com/Mohi1038/bridge/discussions"><strong>Discussions</strong></a> &middot; <a href="docs/threat-model.md"><strong>Threat Model</strong></a></p>
 
   <p>
     <a href="https://github.com/Mohi1038/bridge/releases/latest">
@@ -71,22 +71,22 @@ If you love **LocalSend** or **KDE Connect** and want more than one-off file dro
 - **Android (Obtainium auto-updates):** import [`docs/bridge-obtainium.json`](docs/bridge-obtainium.json) in [Obtainium](https://github.com/ImranR98/Obtainium)
 - **Headless / Docker (`amd64` + `arm64`):** `ghcr.io/mohi1038/bridge:latest`
 
-The `v0.2.2` release publishes these assets to the [**Releases**](https://github.com/Mohi1038/bridge/releases/latest) page:
+The `v0.2.3` release publishes these assets to the [**Releases**](https://github.com/Mohi1038/bridge/releases/latest) page:
 
 | Platform | Artifact | Notes |
 | :--- | :--- | :--- |
-| **macOS** (Universal) | `Bridge-v0.2.2-macos-universal.zip` | Native Wails + Go app bundle |
-| **Windows** (x64) | `Bridge-v0.2.2-windows-amd64.exe` | Native WebView2 executable |
-| **Android** (API 29+) | `Bridge-v0.2.2-android.apk` | Production-signed; upgrades in-place from `v0.2.1` |
-| **Browser Extension** (MV3) | `Bridge-v0.2.2-browser-extension.zip` | Chrome / Brave / Edge 1-click Handoff |
-| **Linux** (x64) | `Bridge-v0.2.2-linux-amd64.tar.gz` | Wails GUI + GTK3 |
+| **macOS** (Universal) | `Bridge-v0.2.3-macos-universal.zip` | Native Wails + Go app bundle |
+| **Windows** (x64) | `Bridge-v0.2.3-windows-amd64.exe` | Native WebView2 executable |
+| **Android** (API 29+) | `Bridge-v0.2.3-android.apk` | Production-signed; upgrades in-place from `v0.2.1`/`v0.2.2` |
+| **Browser Extension** (MV3) | `Bridge-v0.2.3-browser-extension.zip` | Chrome / Brave / Edge 1-click Handoff |
+| **Linux** (x64) | `Bridge-v0.2.3-linux-amd64.tar.gz` | Wails GUI + GTK3 |
 | **Headless / Docker** | `ghcr.io/mohi1038/bridge:latest` | Multi-arch (`amd64` + `arm64`) on GHCR |
 
 Verify checksums and provenance before running:
 - Download assets and `SHA256SUMS` into one folder, then run `sha256sum -c SHA256SUMS` (macOS: `shasum -a 256 -c SHA256SUMS`).
 - Verify any asset's GitHub build provenance with `gh attestation verify <asset> --repo Mohi1038/bridge`.
 
-> **Android updates:** `v0.2.1` users upgrade to `v0.2.2` in-place. Early `v0.2.0` users (debug signing key) must back up data, uninstall `v0.2.0`, and install the signed release APK. You can also track signed APK releases automatically with **[Obtainium](https://github.com/ImranR98/Obtainium)** by adding `https://github.com/Mohi1038/bridge`. See [Android release signing](docs/release-signing.md) and [`CHANGELOG.md`](CHANGELOG.md).
+> **Android updates:** `v0.2.1` and `v0.2.2` users upgrade to `v0.2.3` in-place. Early `v0.2.0` users (debug signing key) must back up data, uninstall `v0.2.0`, and install the signed release APK. You can also track signed APK releases automatically with **[Obtainium](https://github.com/ImranR98/Obtainium)** by adding `https://github.com/Mohi1038/bridge`. See [Android release signing](docs/release-signing.md) and [`CHANGELOG.md`](CHANGELOG.md).
 
 <details>
 <summary><strong>Opening unsigned macOS & Windows builds</strong></summary>

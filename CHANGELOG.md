@@ -3,6 +3,18 @@
 All notable changes to Bridge are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases adhere to [Semantic Versioning](https://semver.org/).
 
+## [0.2.3] - 2026-12-21
+
+### Fixed
+- **Android pairing:** Captured the verified peer TLS identity directly during the OkHttp `X509TrustManager` handshake instead of reading `resp.handshake?.peerCertificates` lazily, fixing real-device QR and manual IP pairing failures against desktop nodes.
+- **macOS & Go Core presence:** Added direct TLS-verified trusted-peer presence probing (`trustedPresenceLoop`), immediate presence updates upon pairing and active mTLS WebSocket connections, `RemovePeer` fallback when direct endpoints are cleared (preserving roaming relay failover), and macOS Local Network privacy keys (`NSLocalNetworkUsageDescription`, `NSBonjourServices`).
+- **macOS file & folder pickers:** Replaced Wails's sheet-attached `NSOpenPanel` call with a native standalone `[NSOpenPanel runModal]` helper (`dialog_darwin.m`), fixing invisible stuck sheets under macOS Full Screen and hidden-inset titlebar windows.
+- **Android Inbox & Settings UI:** Added inline `Open` and `Copy` actions directly on Inbox cards (matching Transfers), fixed Inbox detail view so OCR text and saved file paths both display, and redesigned Settings as a spacious full-width dialog with grouped cards, equal-width segmented tabs, and overlap-free toggle rows with subtitles.
+
+### Changed
+- Upgraded Android toolchain to AGP `9.1.1`, Gradle `9.3.1`, built-in Kotlin `2.2.10`, and `compileSdk = 37`, keeping `minSdk = 29` and `targetSdk = 35`.
+- Updated Go Core, Wails `v2.17.3`, Vite `8.4.4`, TypeScript, Docker base images, and Node-24-native SHA-pinned GitHub Actions.
+
 ## [0.2.2] - 2026-12-21
 
 ### Security

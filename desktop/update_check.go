@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	appVersion           = "0.2.2"
+	appVersion           = "0.2.3"
 	latestReleaseAPI     = "https://api.github.com/repos/Mohi1038/bridge/releases/latest"
 	canonicalReleasesURL = "https://github.com/Mohi1038/bridge/releases/latest"
 	releasesPrefix       = "https://github.com/Mohi1038/bridge/releases"
