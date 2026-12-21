@@ -152,7 +152,7 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
         with:
-          gradle-version: '8.11.1'
+          gradle-version: '9.3.1'
       - name: Run Android unit tests (when present)
         working-directory: android
         run: gradle testDebugUnitTest --no-daemon
@@ -190,7 +190,7 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
         with:
-          gradle-version: '8.11.1'
+          gradle-version: '9.3.1'
       - name: Require Android release signing secrets
         env:
           BRIDGE_ANDROID_KEYSTORE_BASE64: ${{ secrets.BRIDGE_ANDROID_KEYSTORE_BASE64 }}
