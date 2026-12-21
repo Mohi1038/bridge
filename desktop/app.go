@@ -350,10 +350,7 @@ func (a *App) ChooseDownloadDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
-		Title:                "Select Bridge Download Folder",
-		CanCreateDirectories: true,
-	})
+	dir, err := openNativeDirectoryDialog(a.ctx, "Choose Bridge Download Folder")
 	if err != nil || dir == "" {
 		return "", err
 	}
@@ -463,9 +460,7 @@ func (a *App) SelectFilesAndSend(deviceID string) (*bridge.TransferRecord, error
 	if err != nil {
 		return nil, err
 	}
-	files, err := runtime.OpenMultipleFilesDialog(a.ctx, runtime.OpenDialogOptions{
-		Title: "Select Files to Send via Bridge",
-	})
+	files, err := openNativeFilesDialog(a.ctx, "Select Files to Send via Bridge")
 	if err != nil || len(files) == 0 {
 		return nil, err
 	}
@@ -477,9 +472,7 @@ func (a *App) SelectFolderAndSend(deviceID string) (*bridge.TransferRecord, erro
 	if err != nil {
 		return nil, err
 	}
-	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
-		Title: "Select Folder to Send via Bridge",
-	})
+	dir, err := openNativeDirectoryDialog(a.ctx, "Select Folder to Send via Bridge")
 	if err != nil || dir == "" {
 		return nil, err
 	}
@@ -645,9 +638,7 @@ func (a *App) OpenTransferLocation(targetPath string) error {
 }
 
 func (a *App) PickShareFiles() ([]string, error) {
-	files, err := runtime.OpenMultipleFilesDialog(a.ctx, runtime.OpenDialogOptions{
-		Title: "Select Files for Temporary LAN Share Link",
-	})
+	files, err := openNativeFilesDialog(a.ctx, "Select Files for Temporary LAN Share Link")
 	if err != nil {
 		return nil, err
 	}
@@ -679,9 +670,7 @@ func (a *App) ChooseAndApproveFolder(alias string) (bridge.ApprovedFolder, error
 	if a.engine == nil {
 		return bridge.ApprovedFolder{}, fmt.Errorf("engine not initialized")
 	}
-	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
-		Title: "Select Folder to Share Read-Only with Paired Devices",
-	})
+	dir, err := openNativeDirectoryDialog(a.ctx, "Select Folder to Share Read-Only with Paired Devices")
 	if err != nil || dir == "" {
 		return bridge.ApprovedFolder{}, err
 	}
