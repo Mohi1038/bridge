@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -1102,7 +1103,7 @@ private fun HomeSection(
                         shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(1.dp, BridgeColors.Border),
                     ) {
-                        Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp), tint = BridgeColors.TextPrimary)
+                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp), tint = BridgeColors.TextPrimary)
                         Spacer(Modifier.width(6.dp))
                         Text("Handoff", fontSize = 12.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
                     }
@@ -1652,7 +1653,7 @@ private fun TransfersSection(
                                                         border = BorderStroke(1.dp, BridgeColors.Border),
                                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                                     ) {
-                                                        Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(13.dp), tint = BridgeColors.TextPrimary)
+                                                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(13.dp), tint = BridgeColors.TextPrimary)
                                                         Spacer(Modifier.width(4.dp))
                                                         Text("Open", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
                                                     }
