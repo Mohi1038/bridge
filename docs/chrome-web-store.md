@@ -7,6 +7,7 @@ Ready-to-paste copy, permission justifications, and privacy disclosures for publ
 ## 1. Store Listing Copy
 
 - **Title:** `Bridge — One-Click Device Handoff`
+- **Developer Console:** `https://chrome.google.com/webstore/devconsole`
 - **Package File:** `Bridge-v0.2.2-browser-extension.zip` (from [v0.2.2 release](https://github.com/Mohi1038/bridge/releases/tag/v0.2.2))
 - **Category:** Productivity
 - **Language:** English
@@ -32,10 +33,11 @@ Ready-to-paste copy, permission justifications, and privacy disclosures for publ
 **Single Purpose Description:**
 > Send open browser tabs, links, and user-selected text excerpts from the browser to the user's local Bridge desktop application on `127.0.0.1` for handoff to their paired devices.
 
-**Suggested Screenshots:**
-- `docs/assets/screenshot-desktop-inbox.png` (1440×900 — resize/crop to 1280×800 for Web Store upload if prompted)
-- `docs/assets/screenshot-scan-transfer.png`
-- A quick screenshot of the extension popup connected to `http://127.0.0.1:53318`
+**Ready-to-Upload Store Graphics (exact dimensions, zero alpha):**
+- `packaging/chrome-web-store/screenshot-1-inbox-1280x800.jpg` (`1280×800`)
+- `packaging/chrome-web-store/screenshot-2-scan-transfer-1280x800.jpg` (`1280×800`)
+- `packaging/chrome-web-store/screenshot-3-webshare-1280x800.jpg` (`1280×800`)
+- `packaging/chrome-web-store/promo-tile-440x280.png` (`440×280` 24-bit RGB small promo tile)
 
 ---
 

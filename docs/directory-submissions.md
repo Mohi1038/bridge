@@ -14,6 +14,8 @@ Fastlane metadata is already committed at [`fastlane/metadata/android/en-US/`](.
 - `images/icon.png` — 512×512 app icon
 - `images/phoneScreenshots/1.png`, `2.png`, `3.png` — studio screenshots
 
+**1-click App Request issue:** [Open pre-filled IzzyOnDroid issue](https://gitlab.com/IzzyOnDroid/repo/-/issues/new?issue%5Btitle%5D=New%20App%3A%20Bridge%20%28dev.bridge.app%29&issue%5Bdescription%5D=Repo%3A%20https%3A%2F%2Fgithub.com%2FMohi1038%2Fbridge%0AReleases%3A%20https%3A%2F%2Fgithub.com%2FMohi1038%2Fbridge%2Freleases%2Ftag%2Fv0.2.2%0AFastlane%20metadata%3A%20https%3A%2F%2Fgithub.com%2FMohi1038%2Fbridge%2Ftree%2Fmain%2Ffastlane%2Fmetadata%2Fandroid%2Fen-US%0ALicense%3A%20MIT%0ANote%3A%20Document%20scanning%20uses%20play-services-mlkit-document-scanner%3B%20core%20mTLS%20transfer%2C%20Web%20Share%2C%20and%20relay%20work%20without%20Play%20Services.)
+
 **Submission repo:** `https://gitlab.com/IzzyOnDroid/repo` (open a new issue using the *App Request* template).
 
 **Template details:**
@@ -32,6 +34,8 @@ Ready-to-submit `ManifestVersion: 1.6.0` manifests are committed at [`packaging/
 - `Mohi1038.Bridge.yaml`
 - `Mohi1038.Bridge.installer.yaml` (SHA-256 verified against `v0.2.2`: `52CC9E5B2461DFF92C22D4F44F8BCEE240DBC19194D834F09AEE2A50DE0A945A`)
 - `Mohi1038.Bridge.locale.en-US.yaml`
+
+**1-click PR (already branched & pushed to `Mohi1038/winget-pkgs`):** [Open PR to `microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs/compare/master...Mohi1038:winget-pkgs:bridge-0.2.2?expand=1) (review, tick the checklist, and sign Microsoft's CLA).
 
 **How to submit (from a Windows machine or GitHub fork):**
 1. Fork `https://github.com/microsoft/winget-pkgs`.

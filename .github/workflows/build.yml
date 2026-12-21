@@ -81,13 +81,13 @@ jobs:
         with:
           node-version: '22'
       - name: Install Wails CLI
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.11.0
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.3
       - name: Build macOS Universal App
         working-directory: desktop
         run: $(go env GOPATH)/bin/wails build -clean -platform darwin/universal
       - name: Package macOS app
         run: ditto -c -k --sequesterRsrc --keepParent desktop/build/bin/Bridge.app "Bridge-${BRIDGE_RELEASE_VERSION}-macos-universal.zip"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bridge-release-macos
           path: Bridge-${{ env.BRIDGE_RELEASE_VERSION }}-macos-universal.zip
@@ -103,7 +103,7 @@ jobs:
         with:
           node-version: '22'
       - name: Install Wails CLI
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.11.0
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.3
       - name: Build Windows amd64
         working-directory: desktop
         run: |
@@ -111,7 +111,7 @@ jobs:
           & "$gopath\bin\wails.exe" build -clean -platform windows/amd64
       - name: Package Windows executable
         run: Copy-Item desktop/build/bin/Bridge.exe "Bridge-$($env:BRIDGE_RELEASE_VERSION)-windows-amd64.exe"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bridge-release-windows
           path: Bridge-${{ env.BRIDGE_RELEASE_VERSION }}-windows-amd64.exe
@@ -131,13 +131,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
       - name: Install Wails CLI
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.11.0
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.3
       - name: Build Linux amd64
         working-directory: desktop
         run: $(go env GOPATH)/bin/wails build -clean -tags webkit2_41 -platform linux/amd64
       - name: Package Linux executable
         run: tar -czf "Bridge-${BRIDGE_RELEASE_VERSION}-linux-amd64.tar.gz" -C desktop/build/bin Bridge
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bridge-release-linux
           path: Bridge-${{ env.BRIDGE_RELEASE_VERSION }}-linux-amd64.tar.gz
@@ -163,7 +163,7 @@ jobs:
       - name: Package Android debug APK
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         run: cp android/app/build/outputs/apk/debug/app-debug.apk "Bridge-${BRIDGE_RELEASE_VERSION}-android-debug.apk"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         with:
           name: bridge-release-android
@@ -217,7 +217,7 @@ jobs:
         run: gradle assembleRelease --no-daemon
       - name: Package Android release APK
         run: cp android/app/build/outputs/apk/release/app-release.apk "Bridge-${BRIDGE_RELEASE_VERSION}-android.apk"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bridge-release-android
           path: Bridge-${{ env.BRIDGE_RELEASE_VERSION }}-android.apk
@@ -236,7 +236,7 @@ jobs:
           node --check browser-extension/popup/popup.js
       - name: Package browser extension
         run: cd browser-extension && zip -r "../Bridge-${BRIDGE_RELEASE_VERSION}-browser-extension.zip" .
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bridge-release-extension
           path: Bridge-${{ env.BRIDGE_RELEASE_VERSION }}-browser-extension.zip
@@ -279,7 +279,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
