@@ -1,4 +1,7 @@
-FROM golang:1.27-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS builder
+
+ARG TARGETOS=linux
+ARG TARGETARCH
 
 WORKDIR /src
 COPY core/go.mod core/go.sum ./core/
@@ -6,7 +9,7 @@ WORKDIR /src/core
 RUN go mod download
 
 COPY core/ ./
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/bridge ./cmd/bridge
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/bridge ./cmd/bridge
 
 FROM alpine:3.25
 LABEL org.opencontainers.image.source="https://github.com/Mohi1038/bridge"
