@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -3005,7 +3006,6 @@ private fun IncomingApprovalModal(transfer: TransferRecord, onRespond: (Boolean,
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UniversalSearchModal(
     onQuery: (String, String) -> List<UniversalSearchHit>,
@@ -3015,76 +3015,307 @@ private fun UniversalSearchModal(
     var query by remember { mutableStateOf("") }
     var sourceFilter by remember { mutableStateOf("all") }
     val hits = remember(query, sourceFilter) { onQuery(query, sourceFilter) }
-    val filters = listOf("all" to "All", "inbox" to "Inbox", "handoff" to "Handoff", "transfer" to "Transfers", "clipboard" to "Clipboard", "device" to "Devices")
+    val filters = listOf(
+        "all" to "All",
+        "inbox" to "Inbox",
+        "handoff" to "Handoff",
+        "transfer" to "Transfers",
+        "clipboard" to "Clipboard",
+        "device" to "Devices",
+    )
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        containerColor = BridgeColors.Surface,
-        title = { Text("Universal Search", color = BridgeColors.TextPrimary, fontSize = 16.sp) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Search Inbox, Handoff, Transfers, Clipboard...", fontSize = 12.sp) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    filters.forEach { (id, label) ->
-                        val selected = sourceFilter == id
-                        Surface(
-                            onClick = { sourceFilter = id },
-                            color = if (selected) BridgeColors.Elevated else BridgeColors.Background,
-                            shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(1.dp, if (selected) BridgeColors.TextPrimary else BridgeColors.Border),
-                        ) {
-                            Text(
-                                text = label,
-                                fontSize = 10.sp,
-                                color = if (selected) BridgeColors.TextPrimary else BridgeColors.TextSecondary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .heightIn(max = 660.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = BridgeColors.Surface,
+            border = BorderStroke(1.dp, BridgeColors.Border),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Header
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 10.dp, top = 16.dp, bottom = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Universal Search",
+                            color = BridgeColors.TextPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            "Instant local FTS5 index across your device",
+                            color = BridgeColors.TextSecondary,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            Icons.Outlined.Close,
+                            contentDescription = "Close search",
+                            tint = BridgeColors.TextSecondary,
+                        )
                     }
                 }
-                Column(modifier = Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (hits.isEmpty()) {
-                        Text("No matching items found.", fontSize = 12.sp, color = BridgeColors.TextSecondary)
-                    } else {
-                        hits.take(25).forEach { hit ->
+
+                // Search bar & filter chips
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = {
+                            Text(
+                                "Search files, OCR text, links, clips, devices…",
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Outlined.Search,
+                                contentDescription = null,
+                                tint = BridgeColors.TextSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        trailingIcon = {
+                            if (query.isNotEmpty()) {
+                                IconButton(onClick = { query = "" }) {
+                                    Icon(
+                                        Icons.Outlined.Close,
+                                        contentDescription = "Clear search",
+                                        tint = BridgeColors.TextSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        items(filters) { (id, label) ->
+                            val selected = sourceFilter == id
                             Surface(
-                                onClick = {
-                                    onSelectHit(hit)
-                                    onDismiss()
-                                },
-                                color = BridgeColors.Background,
-                                shape = RoundedCornerShape(6.dp),
-                                border = BorderStroke(1.dp, BridgeColors.Border),
-                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { sourceFilter = id },
+                                color = if (selected) BridgeColors.Elevated else BridgeColors.Background,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) BridgeColors.TextPrimary else BridgeColors.Border,
+                                ),
                             ) {
-                                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text(hit.title, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = BridgeColors.TextPrimary, maxLines = 1, modifier = Modifier.weight(1f))
-                                        Text(hit.sourceType.uppercase(), fontSize = 9.sp, color = BridgeColors.Success)
-                                    }
-                                    if (hit.snippet.isNotBlank()) {
-                                        Text(hit.snippet, fontSize = 11.sp, color = BridgeColors.TextSecondary, maxLines = 2)
+                                Text(
+                                    text = label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) BridgeColors.TextPrimary else BridgeColors.TextSecondary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+
+                    SettingsSectionLabel(
+                        if (query.isBlank()) {
+                            "Recent items (${hits.size})"
+                        } else {
+                            "${hits.size} result${if (hits.size == 1) "" else "s"}"
+                        },
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                // Results list
+                Box(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .fillMaxWidth()
+                        .heightIn(min = 180.dp)
+                        .padding(horizontal = 18.dp),
+                ) {
+                    if (hits.isEmpty()) {
+                        Surface(
+                            color = BridgeColors.Background,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, BridgeColors.Border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 14.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 28.dp, horizontal = 18.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Search,
+                                    contentDescription = null,
+                                    tint = BridgeColors.TextSecondary,
+                                    modifier = Modifier.size(26.dp),
+                                )
+                                Text(
+                                    "No matches found",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = BridgeColors.TextPrimary,
+                                )
+                                Text(
+                                    if (query.isBlank()) {
+                                        "Received files, scanned OCR text, links, and clips will appear here."
+                                    } else {
+                                        "Try another keyword or switch the filter to All."
+                                    },
+                                    fontSize = 11.sp,
+                                    color = BridgeColors.TextSecondary,
+                                )
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(bottom = 14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            items(hits.take(40), key = { "${it.sourceType}:${it.id}" }) { hit ->
+                                val badgeIcon = when (hit.sourceType) {
+                                    "inbox" -> Icons.Outlined.Inbox
+                                    "handoff" -> Icons.AutoMirrored.Outlined.OpenInNew
+                                    "transfer" -> Icons.Outlined.SwapVert
+                                    "clipboard" -> Icons.Outlined.ContentCopy
+                                    "device" -> Icons.Outlined.Devices
+                                    else -> Icons.Outlined.Search
+                                }
+                                Surface(
+                                    onClick = {
+                                        onSelectHit(hit)
+                                        onDismiss()
+                                    },
+                                    color = BridgeColors.Background,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, BridgeColors.Border),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        verticalAlignment = Alignment.Top,
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = BridgeColors.Elevated,
+                                            border = BorderStroke(1.dp, BridgeColors.Border),
+                                            modifier = Modifier.size(34.dp),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    badgeIcon,
+                                                    contentDescription = null,
+                                                    tint = BridgeColors.TextPrimary,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    hit.title,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = BridgeColors.TextPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = BridgeColors.Elevated,
+                                                ) {
+                                                    Text(
+                                                        hit.sourceType.uppercase(Locale.US),
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = BridgeColors.Success,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                            }
+                                            if (hit.snippet.isNotBlank()) {
+                                                Text(
+                                                    hit.snippet,
+                                                    fontSize = 11.sp,
+                                                    color = BridgeColors.TextSecondary,
+                                                    lineHeight = 15.sp,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
+
+                // Footer
+                HorizontalDivider(color = BridgeColors.Border)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Tap any result to jump there",
+                        fontSize = 11.sp,
+                        color = BridgeColors.TextSecondary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onDismiss) {
+                        Text("Close", color = BridgeColors.TextSecondary, fontSize = 13.sp)
+                    }
+                }
             }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Close", color = BridgeColors.TextSecondary) }
-        },
-    )
+        }
+    }
 }
 
 @Composable
