@@ -208,7 +208,11 @@ class BridgeIdentity private constructor(
      * Builds an SSLContext + TrustManager enforcing TLS 1.3 certificate pinning against
      * expectedCertSha256 and bridge:// SAN binding.
      */
-    fun buildPinnedSSLContext(expectedDeviceId: String?, expectedCertSha256: String?): Pair<SSLContext, X509TrustManager> {
+    fun buildPinnedSSLContext(
+        expectedDeviceId: String?,
+        expectedCertSha256: String?,
+        onPeerVerified: ((VerifiedPeerCert) -> Unit)? = null,
+    ): Pair<SSLContext, X509TrustManager> {
         val ks = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType())
         ks.load(null, null)
         ks.setKeyEntry("bridge", keyPair.private, CharArray(0), arrayOf(certificate))
@@ -237,6 +241,7 @@ class BridgeIdentity private constructor(
                 if (!expectedDeviceId.isNullOrBlank() && verified.deviceId != expectedDeviceId) {
                     throw java.security.cert.CertificateException("Peer device identity mismatch")
                 }
+                onPeerVerified?.invoke(verified)
             }
         }
 

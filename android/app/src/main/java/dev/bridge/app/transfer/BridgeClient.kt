@@ -9,6 +9,7 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import dev.bridge.app.crypto.BridgeIdentity
+import dev.bridge.app.crypto.VerifiedPeerCert
 import dev.bridge.app.data.BridgeRepository
 import dev.bridge.app.data.ClipboardItem
 import dev.bridge.app.data.HandoffPackageRecord
@@ -36,6 +37,7 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.SocketFactory
 
 /**
@@ -57,8 +59,12 @@ class BridgeClient(
     private fun peerBaseUrl(peer: TrustedDevice): String =
         if (peer.lastIp.isNotBlank() && peer.port > 0) "https://${peer.lastIp}:${peer.port}" else "https://relay.bridge.internal:443"
 
-    private fun tlsClient(expectedDeviceId: String?, expectedCertSha256: String?): OkHttpClient {
-        val (sslCtx, tm) = identity.buildPinnedSSLContext(expectedDeviceId, expectedCertSha256)
+    private fun tlsClient(
+        expectedDeviceId: String?,
+        expectedCertSha256: String?,
+        onPeerVerified: ((VerifiedPeerCert) -> Unit)? = null,
+    ): OkHttpClient {
+        val (sslCtx, tm) = identity.buildPinnedSSLContext(expectedDeviceId, expectedCertSha256, onPeerVerified)
         val builder = OkHttpClient.Builder()
             .sslSocketFactory(sslCtx.socketFactory, tm)
             .hostnameVerifier { _, _ -> true }
@@ -176,7 +182,8 @@ class BridgeClient(
     ): PairOutcome {
         val cfg = repo.getSettings()
         val nonce = BridgeIdentity.randomNonceHex(16)
-        val client = tlsClient(expectedDeviceId, expectedCertSha256)
+        val verifiedPeerRef = AtomicReference<VerifiedPeerCert?>(null)
+        val client = tlsClient(expectedDeviceId, expectedCertSha256) { verifiedPeerRef.set(it) }
         val payload = JSONObject().apply {
             put("deviceId", identity.deviceId)
             put("name", cfg.deviceName)
@@ -203,7 +210,7 @@ class BridgeClient(
         val peerId = respJson.getString("deviceId")
         val peerPubB64 = respJson.getString("publicKeyB64")
         val peerCertHash = respJson.getString("certSha256")
-        val verifiedPeer = peerCert?.let { BridgeIdentity.extractPeerIdentity(it) }
+        val verifiedPeer = verifiedPeerRef.get() ?: peerCert?.let { BridgeIdentity.extractPeerIdentity(it) }
         if (verifiedPeer == null ||
             verifiedPeer.deviceId != peerId.lowercase() ||
             !verifiedPeer.certSha256.equals(peerCertHash, ignoreCase = true) ||

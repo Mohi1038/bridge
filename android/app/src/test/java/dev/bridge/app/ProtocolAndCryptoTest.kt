@@ -1,7 +1,10 @@
 package dev.bridge.app
 
 import dev.bridge.app.crypto.BridgeIdentity
+import dev.bridge.app.crypto.VerifiedPeerCert
 import dev.bridge.app.transfer.ProtocolValidation
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x509.Extension
 import org.bouncycastle.asn1.x509.GeneralName
@@ -17,10 +20,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.math.BigInteger
 import java.security.KeyPairGenerator
+import java.security.KeyStore
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
+import java.util.Base64
 import java.util.Date
+import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLServerSocket
+import javax.net.ssl.X509TrustManager
 
 class ProtocolAndCryptoTest {
 
@@ -141,6 +151,80 @@ class ProtocolAndCryptoTest {
             "https://github.com/Mohi1038/bridge/releases/latest",
             ProtocolValidation.safeReleaseUrl("https://evil.example/apk"),
         )
+    }
+
+    @Test
+    fun okHttpHandshakeCapturesVerifiedSelfSignedPeerCert() {
+        val kpGen = KeyPairGenerator.getInstance("EC").apply {
+            initialize(ECGenParameterSpec("secp256r1"), SecureRandom())
+        }
+        val serverKp = kpGen.generateKeyPair()
+        val serverDeviceId = BridgeIdentity.sha256Hex(serverKp.public.encoded)
+        val serverPubB64 = Base64.getEncoder().encodeToString(serverKp.public.encoded)
+        val serverCert = buildSelfSignedCert(serverKp.public, serverKp.private, "bridge://$serverDeviceId")
+        val serverCertSha = BridgeIdentity.sha256Hex(serverCert.encoded)
+
+        val ks = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+            load(null, null)
+            setKeyEntry("server", serverKp.private, CharArray(0), arrayOf(serverCert))
+        }
+        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
+            init(ks, CharArray(0))
+        }
+        val serverCtx = SSLContext.getInstance("TLSv1.3").apply {
+            init(kmf.keyManagers, null, SecureRandom())
+        }
+        val serverSocket = (serverCtx.serverSocketFactory.createServerSocket(0) as SSLServerSocket).apply {
+            enabledProtocols = arrayOf("TLSv1.3")
+        }
+        val port = serverSocket.localPort
+        val serverThread = Thread {
+            serverSocket.use { srv ->
+                srv.accept().use { sock ->
+                    val buf = ByteArray(1024)
+                    sock.getInputStream().read(buf)
+                    val body = "{\"ok\":true}".toByteArray(Charsets.UTF_8)
+                    val resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                    sock.getOutputStream().write(resp.toByteArray(Charsets.UTF_8))
+                    sock.getOutputStream().write(body)
+                    sock.getOutputStream().flush()
+                }
+            }
+        }
+        serverThread.start()
+
+        val capturedPeer = AtomicReference<VerifiedPeerCert?>(null)
+        val tm = object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                val leaf = chain?.firstOrNull() ?: throw java.security.cert.CertificateException("missing")
+                val verified = BridgeIdentity.extractPeerIdentity(leaf)
+                    ?: throw java.security.cert.CertificateException("bad san")
+                assertEquals(serverDeviceId, verified.deviceId)
+                assertEquals(serverCertSha, verified.certSha256)
+                capturedPeer.set(verified)
+            }
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+        val clientCtx = SSLContext.getInstance("TLSv1.3").apply {
+            init(null, arrayOf(tm), SecureRandom())
+        }
+        val client = OkHttpClient.Builder()
+            .sslSocketFactory(clientCtx.socketFactory, tm)
+            .hostnameVerifier { _, _ -> true }
+            .build()
+
+        val req = Request.Builder().url("https://127.0.0.1:$port/v1/pair/request").build()
+        client.newCall(req).execute().use { resp ->
+            assertEquals(200, resp.code)
+        }
+        serverThread.join(3000)
+
+        val peer = capturedPeer.get()
+        assertNotNull("Expected TrustManager callback to capture self-signed peer identity", peer)
+        assertEquals(serverDeviceId, peer?.deviceId)
+        assertEquals(serverCertSha, peer?.certSha256)
+        assertEquals(serverPubB64, peer?.publicKeyB64)
     }
 
     private fun buildSelfSignedCert(
