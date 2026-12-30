@@ -1,5 +1,21 @@
+@font-face {
+  font-family: "Inter Variable";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../fonts/inter-latin-wght-normal.woff2") format("woff2-variations");
+}
+
+@font-face {
+  font-family: "JetBrains Mono Variable";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("../fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2-variations");
+}
+
 :root {
-  color-scheme: dark;
+  color-scheme: dark light;
   --bg: #090909;
   --surface: #151515;
   --elevated: #1c1c1c;
@@ -8,6 +24,19 @@
   --muted: #999999;
   --ok: #2e9e6b;
   --err: #c85a5a;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f7f7f7;
+    --surface: #ffffff;
+    --elevated: #efefef;
+    --border: #dcdcdc;
+    --text: #111111;
+    --muted: #595959;
+    --ok: #1e7a4e;
+    --err: #a83c3c;
+  }
 }
 
 * {
@@ -19,7 +48,9 @@ body {
   width: 340px;
   background: var(--bg);
   color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, sans-serif;
+  font-family: "Inter Variable", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  -webkit-font-smoothing: antialiased;
   font-size: 12px;
   padding: 14px;
 }
@@ -76,12 +107,23 @@ textarea {
   font-family: inherit;
 }
 
+#token-input,
+#endpoint-input {
+  font-family: "JetBrains Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 11px;
+}
+
 textarea {
   resize: vertical;
 }
 
 input:not([type="range"]):user-invalid {
   border-color: var(--err);
+}
+
+:where(button, input, select, textarea):focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
 }
 
 .primary-btn {
@@ -94,6 +136,10 @@ input:not([type="range"]):user-invalid {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+}
+
+.primary-btn:hover:not(:disabled) {
+  opacity: 0.9;
 }
 
 .primary-btn:disabled {
@@ -113,6 +159,7 @@ input:not([type="range"]):user-invalid {
 
 .ghost-btn:hover {
   color: var(--text);
+  background: var(--elevated);
 }
 
 .status {
