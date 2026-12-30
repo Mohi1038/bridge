@@ -78,6 +78,7 @@ import dev.bridge.app.ui.MobileWebShareDialog
 import dev.bridge.app.ui.QrCameraScanner
 import dev.bridge.app.ui.generateQrBitmap
 import dev.bridge.app.ui.theme.BridgeColors
+import dev.bridge.app.ui.theme.BridgeFontMono
 import dev.bridge.app.ui.theme.BridgeTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1156,7 +1157,7 @@ private fun HomeSection(
                             Text(h.direction.uppercase(), fontSize = 10.sp, color = if (h.direction == "receive") BridgeColors.Success else BridgeColors.TextSecondary)
                         }
                         if (h.url.isNotBlank()) {
-                            Text(h.url, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = BridgeColors.TextSecondary, maxLines = 1)
+                            Text(h.url, fontFamily = BridgeFontMono, fontSize = 11.sp, color = BridgeColors.TextSecondary, maxLines = 1)
                         }
                         if (h.note.isNotBlank()) {
                             Text(h.note, fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 2)
@@ -1190,7 +1191,7 @@ private fun HomeSection(
 
         Text(
             "Private by design · No cloud required · ${identity.shortFingerprint()}",
-            fontFamily = FontFamily.Monospace,
+            fontFamily = BridgeFontMono,
             fontSize = 11.sp,
             color = BridgeColors.TextSecondary,
         )
@@ -1786,7 +1787,7 @@ private fun TransfersSection(
                                                 ) {
                                                     Text(
                                                         text = trimmedText.take(600),
-                                                        fontFamily = FontFamily.Monospace,
+                                                        fontFamily = BridgeFontMono,
                                                         fontSize = 11.sp,
                                                         color = BridgeColors.TextPrimary,
                                                         maxLines = 6,
@@ -1879,7 +1880,7 @@ private fun ClipboardSection(
                                 Text("Copy", fontSize = 11.sp, color = BridgeColors.TextPrimary)
                             }
                         }
-                        Text(item.content, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = BridgeColors.TextPrimary)
+                        Text(item.content, fontFamily = BridgeFontMono, fontSize = 12.sp, color = BridgeColors.TextPrimary)
                     }
                 }
             }
@@ -1908,7 +1909,7 @@ private fun DevicesSection(
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Text("Devices", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = BridgeColors.TextPrimary)
-            Text("Local ID: ${identity.shortFingerprint()}", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = BridgeColors.TextSecondary)
+            Text("Local ID: ${identity.shortFingerprint()}", fontFamily = BridgeFontMono, fontSize = 11.sp, color = BridgeColors.TextSecondary)
         }
 
         items(pending, key = { it.sessionId }) { sess ->
@@ -1931,7 +1932,7 @@ private fun DevicesSection(
             Surface(color = BridgeColors.Surface, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, BridgeColors.Border), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("${dev.name} (${dev.os})", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = BridgeColors.TextPrimary)
-                    Text("${dev.lastIp}:${dev.port} · Pin ${dev.certSha256.take(16)}…", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = BridgeColors.TextSecondary)
+                    Text("${dev.lastIp}:${dev.port} · Pin ${dev.certSha256.take(16)}…", fontFamily = BridgeFontMono, fontSize = 11.sp, color = BridgeColors.TextSecondary)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2032,11 +2033,11 @@ private fun PairDeviceModal(
                 val pending = pendingManualPair
                 if (success != null) {
                     Text("Paired with ${success.first.name}", color = BridgeColors.Success, fontWeight = FontWeight.SemiBold)
-                    Text("SAS Verification Code: ${success.second.take(3)} ${success.second.drop(3)}", fontFamily = FontFamily.Monospace, fontSize = 18.sp, color = BridgeColors.TextPrimary)
+                    Text("SAS Verification Code: ${success.second.take(3)} ${success.second.drop(3)}", fontFamily = BridgeFontMono, fontSize = 18.sp, color = BridgeColors.TextPrimary)
                 } else if (pending != null) {
                     Text("Confirm SAS with ${pending.first.name}", color = BridgeColors.TextPrimary, fontWeight = FontWeight.SemiBold)
                     Text("Verify this 6-digit code matches the other device before trusting it:", fontSize = 12.sp, color = BridgeColors.TextSecondary)
-                    Text("${pending.second.take(3)} ${pending.second.drop(3)}", fontFamily = FontFamily.Monospace, fontSize = 22.sp, color = BridgeColors.TextPrimary)
+                    Text("${pending.second.take(3)} ${pending.second.drop(3)}", fontFamily = BridgeFontMono, fontSize = 22.sp, color = BridgeColors.TextPrimary)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = { pendingManualPair = null },
@@ -2140,7 +2141,7 @@ private fun PairDeviceModal(
                                     Image(bitmap = qrBitmap.asImageBitmap(), contentDescription = "QR Code", modifier = Modifier.size(190.dp))
                                 }
                                 Spacer(Modifier.height(6.dp))
-                                Text(server.localIpv4Endpoints(settings.listenPort).joinToString(" · "), fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = BridgeColors.TextSecondary)
+                                Text(server.localIpv4Endpoints(settings.listenPort).joinToString(" · "), fontFamily = BridgeFontMono, fontSize = 11.sp, color = BridgeColors.TextSecondary)
                             }
                         }
                         else -> {
@@ -2601,7 +2602,7 @@ private fun SettingsModal(
                                                 )
                                                 Text(
                                                     identity.shortFingerprint(),
-                                                    fontFamily = FontFamily.Monospace,
+                                                    fontFamily = BridgeFontMono,
                                                     fontSize = 11.sp,
                                                     color = BridgeColors.TextSecondary,
                                                 )

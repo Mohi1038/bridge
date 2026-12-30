@@ -32,6 +32,7 @@ import dev.bridge.app.server.MobileShareLink
 import dev.bridge.app.server.WebShareServer
 import dev.bridge.app.transfer.BridgeClient
 import dev.bridge.app.ui.theme.BridgeColors
+import dev.bridge.app.ui.theme.BridgeFontMono
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -118,7 +119,7 @@ fun MobileWebShareDialog(
                             }
                         }
                         Text(link.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = BridgeColors.TextPrimary)
-                        Text(link.url, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = BridgeColors.TextSecondary)
+                        Text(link.url, fontFamily = BridgeFontMono, fontSize = 11.sp, color = BridgeColors.TextSecondary)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Button(
                                 onClick = {
@@ -318,7 +319,7 @@ fun MobileRemoteBrowseDialog(
                         ) {
                             Text(
                                 text = folder.name + if (subPath.isNotBlank()) "/$subPath" else "",
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = BridgeFontMono,
                                 fontSize = 11.sp,
                                 color = BridgeColors.TextPrimary,
                                 modifier = Modifier.weight(1f),
