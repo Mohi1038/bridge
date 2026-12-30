@@ -77,6 +77,7 @@ data class AppSettings(
     val quietMode: Boolean = false,
     val remoteRelayEnabled: Boolean = false,
     val relayServerUrl: String = "",
+    val themeMode: String = "system", // "system" | "dark" | "light"
 )
 
 data class QrPairingPayload(

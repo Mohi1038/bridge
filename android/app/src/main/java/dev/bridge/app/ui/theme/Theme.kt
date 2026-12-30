@@ -1,15 +1,27 @@
 package dev.bridge.app.ui.theme
 
+import android.app.Activity
+import android.os.Build
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import dev.bridge.app.R
 
 val BridgeFontSans = FontFamily(
@@ -41,37 +53,128 @@ val BridgeTypography = Typography(
     labelSmall = TextStyle(fontFamily = BridgeFontSans, fontWeight = FontWeight.Medium, fontSize = 10.sp, lineHeight = 14.sp, letterSpacing = 0.4.sp),
 )
 
+@Immutable
+data class BridgePalette(
+    val background: Color,
+    val surface: Color,
+    val elevated: Color,
+    val border: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val success: Color,
+    val warning: Color,
+    val danger: Color,
+)
+
+val DarkBridgePalette = BridgePalette(
+    background = Color(0xFF090909),
+    surface = Color(0xFF151515),
+    elevated = Color(0xFF1C1C1C),
+    border = Color(0xFF292929),
+    textPrimary = Color(0xFFF5F5F5),
+    textSecondary = Color(0xFF999999),
+    success = Color(0xFF2E9E6B),
+    warning = Color(0xFFD4943A),
+    danger = Color(0xFFC85A5A),
+)
+
+val LightBridgePalette = BridgePalette(
+    background = Color(0xFFF7F7F7),
+    surface = Color(0xFFFFFFFF),
+    elevated = Color(0xFFEFEFEF),
+    border = Color(0xFFDCDCDC),
+    textPrimary = Color(0xFF111111),
+    textSecondary = Color(0xFF595959),
+    success = Color(0xFF1E7A4E),
+    warning = Color(0xFFA66C1C),
+    danger = Color(0xFFA83C3C),
+)
+
+val LocalBridgePalette = staticCompositionLocalOf { DarkBridgePalette }
+
 object BridgeColors {
-    val Background = Color(0xFF090909)
-    val Surface = Color(0xFF151515)
-    val Elevated = Color(0xFF1C1C1C)
-    val Border = Color(0xFF292929)
-    val TextPrimary = Color(0xFFF5F5F5)
-    val TextSecondary = Color(0xFF999999)
-    val Success = Color(0xFF2E9E6B)
-    val Warning = Color(0xFFD4943A)
-    val Danger = Color(0xFFC85A5A)
+    val Background: Color
+        @Composable @ReadOnlyComposable get() = LocalBridgePalette.current.background
+    val Surface: Color
+        @Composable @ReadOnlyComposable get() = LocalBridgePalette.current.surface
+    val Elevated: Color
+        @Composable @ReadOnlyComposable get() = LocalBridgePalette.current.elevated
+    val Border: Color
+        @Composable @ReadOnlyComposable get() = LocalBridgePalette.current.border
+    val TextPrimary: Color
+        @Composable @ReadOnlyComposable get() = LocalBridgePalette.current.textPrimary
+    val TextSecondary: Color
+        @Composable @ReadOnlyComposable get() = LocalBridgePalette.current.textSecondary
+    val Success: Color
+        @Composable @ReadOnlyComposable get() = LocalBridgePalette.current.success
+    val Warning: Color
+        @Composable @ReadOnlyComposable get() = LocalBridgePalette.current.warning
+    val Danger: Color
+        @Composable @ReadOnlyComposable get() = LocalBridgePalette.current.danger
 }
 
 private val ObsidianScheme = darkColorScheme(
-    primary = BridgeColors.TextPrimary,
-    onPrimary = BridgeColors.Background,
-    secondary = BridgeColors.Success,
-    background = BridgeColors.Background,
-    onBackground = BridgeColors.TextPrimary,
-    surface = BridgeColors.Surface,
-    onSurface = BridgeColors.TextPrimary,
-    surfaceVariant = BridgeColors.Elevated,
-    onSurfaceVariant = BridgeColors.TextSecondary,
-    outline = BridgeColors.Border,
-    error = BridgeColors.Danger,
+    primary = DarkBridgePalette.textPrimary,
+    onPrimary = DarkBridgePalette.background,
+    secondary = DarkBridgePalette.success,
+    background = DarkBridgePalette.background,
+    onBackground = DarkBridgePalette.textPrimary,
+    surface = DarkBridgePalette.surface,
+    onSurface = DarkBridgePalette.textPrimary,
+    surfaceVariant = DarkBridgePalette.elevated,
+    onSurfaceVariant = DarkBridgePalette.textSecondary,
+    outline = DarkBridgePalette.border,
+    error = DarkBridgePalette.danger,
+)
+
+private val DaylightScheme = lightColorScheme(
+    primary = LightBridgePalette.textPrimary,
+    onPrimary = LightBridgePalette.surface,
+    secondary = LightBridgePalette.success,
+    background = LightBridgePalette.background,
+    onBackground = LightBridgePalette.textPrimary,
+    surface = LightBridgePalette.surface,
+    onSurface = LightBridgePalette.textPrimary,
+    surfaceVariant = LightBridgePalette.elevated,
+    onSurfaceVariant = LightBridgePalette.textSecondary,
+    outline = LightBridgePalette.border,
+    error = LightBridgePalette.danger,
 )
 
 @Composable
-fun BridgeTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = ObsidianScheme,
-        typography = BridgeTypography,
-        content = content,
-    )
+fun BridgeTheme(
+    themeMode: String = "system",
+    content: @Composable () -> Unit,
+) {
+    val isDark = when (themeMode) {
+        "light" -> false
+        "dark" -> true
+        else -> isSystemInDarkTheme()
+    }
+    val palette = if (isDark) DarkBridgePalette else LightBridgePalette
+    val colorScheme = if (isDark) ObsidianScheme else DaylightScheme
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !isDark
+            controller.isAppearanceLightNavigationBars = !isDark
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                @Suppress("DEPRECATION")
+                window.statusBarColor = palette.background.toArgb()
+                @Suppress("DEPRECATION")
+                window.navigationBarColor = palette.surface.toArgb()
+            }
+        }
+    }
+
+    CompositionLocalProvider(LocalBridgePalette provides palette) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = BridgeTypography,
+            content = content,
+        )
+    }
 }

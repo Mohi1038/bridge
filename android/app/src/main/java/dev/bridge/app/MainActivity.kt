@@ -164,7 +164,8 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            BridgeTheme {
+            val appSettings by repo.settings.collectAsState()
+            BridgeTheme(themeMode = appSettings.themeMode) {
                 BridgeAppScreen(
                     identity = identity,
                     repo = repo,
@@ -2315,6 +2316,7 @@ private fun SettingsModal(
     var conflictPolicy by remember { mutableStateOf(settings.conflictPolicy) }
     var relayEnabled by remember { mutableStateOf(settings.remoteRelayEnabled) }
     var relayUrl by remember { mutableStateOf(settings.relayServerUrl) }
+    var themeMode by remember { mutableStateOf(settings.themeMode) }
     var tab by remember { mutableIntStateOf(0) }
     var fingerprintCopied by remember { mutableStateOf(false) }
     val policies = listOf(
@@ -2438,6 +2440,49 @@ private fun SettingsModal(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(10.dp),
                                 )
+                            }
+
+                            // Appearance
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SettingsSectionLabel("Appearance")
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = BridgeColors.Background,
+                                    border = BorderStroke(1.dp, BridgeColors.Border),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(3.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        listOf("system" to "System", "dark" to "Dark", "light" to "Light").forEach { (id, label) ->
+                                            val selected = themeMode == id
+                                            Surface(
+                                                onClick = { themeMode = id },
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(7.dp),
+                                                color = if (selected) BridgeColors.Elevated else BridgeColors.Background,
+                                                border = if (selected) BorderStroke(1.dp, BridgeColors.Border) else null,
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.padding(vertical = 8.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        label,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                        color = if (selected) BridgeColors.TextPrimary else BridgeColors.TextSecondary,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             // Transfers & Privacy
@@ -2941,6 +2986,7 @@ private fun SettingsModal(
                                 conflictPolicy = conflictPolicy,
                                 remoteRelayEnabled = relayEnabled,
                                 relayServerUrl = relayUrl.trim(),
+                                themeMode = themeMode,
                             ))
                             onDismiss()
                         },
@@ -3370,6 +3416,8 @@ private fun SendHandoffModal(
 
 @Composable
 private fun BridgeLogoMark(size: androidx.compose.ui.unit.Dp) {
+    val logoPrimary = BridgeColors.TextPrimary
+    val logoAccent = BridgeColors.Success
     Surface(
         color = BridgeColors.Surface,
         shape = RoundedCornerShape(6.dp),
@@ -3405,9 +3453,9 @@ private fun BridgeLogoMark(size: androidx.compose.ui.unit.Dp) {
                 lineTo(w * 0.78f, h * 0.53f)
                 close()
             }
-            drawPath(upper, color = BridgeColors.TextPrimary)
-            drawPath(lower, color = BridgeColors.TextPrimary)
-            drawCircle(BridgeColors.Success, radius = w * 0.052f, center = Offset(w * 0.50f, h * 0.50f))
+            drawPath(upper, color = logoPrimary)
+            drawPath(lower, color = logoPrimary)
+            drawCircle(logoAccent, radius = w * 0.052f, center = Offset(w * 0.50f, h * 0.50f))
         }
     }
 }

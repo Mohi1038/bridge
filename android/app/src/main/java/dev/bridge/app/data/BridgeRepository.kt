@@ -90,6 +90,7 @@ class BridgeRepository(private val context: Context) {
                 put("quietMode", next.quietMode)
                 put("remoteRelayEnabled", next.remoteRelayEnabled)
                 put("relayServerUrl", next.relayServerUrl)
+                put("themeMode", next.themeMode.takeIf { it in setOf("system", "dark", "light") } ?: "system")
             }
             settingsFile.writeText(obj.toString())
         }
@@ -610,6 +611,7 @@ class BridgeRepository(private val context: Context) {
                 quietMode = o.optBoolean("quietMode", false),
                 remoteRelayEnabled = o.optBoolean("remoteRelayEnabled", false),
                 relayServerUrl = o.optString("relayServerUrl", ""),
+                themeMode = o.optString("themeMode", "system").takeIf { it in setOf("system", "dark", "light") } ?: "system",
             )
         }.getOrElse { AppSettings(deviceName = defaultName) }
     }
