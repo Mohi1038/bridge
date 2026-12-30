@@ -233,7 +233,7 @@ class BridgeHttpServer(
                     }
                     req.method == "POST" && path.startsWith("/v1/transfers/") && path.endsWith("/commit") -> {
                         val id = path.removePrefix("/v1/transfers/").removeSuffix("/commit")
-                        handleCommit(id, trusted, out)
+                        handleCommit(id, req, trusted, out)
                     }
                     req.method == "POST" && path.startsWith("/v1/transfers/") && path.endsWith("/cancel") -> {
                         val id = path.removePrefix("/v1/transfers/").removeSuffix("/cancel")
@@ -557,21 +557,29 @@ class BridgeHttpServer(
         } finally {
             chunkSemaphore.release()
         }
-        val newlyAdded = item.receivedChunks.add(chunkIndex)
+        val newlyAdded: Boolean
+        val receivedCount: Int
+        synchronized(item.receivedChunks) {
+            newlyAdded = item.receivedChunks.add(chunkIndex)
+            receivedCount = item.receivedChunks.size
+        }
         val delta = if (newlyAdded) req.body.size.toLong() else 0L
-        repo.upsertTransfer(tr.copy(status = "in_progress", transferredBytes = tr.transferredBytes + delta))
+        synchronized(tr) {
+            val fresh = repo.getTransfer(transferId) ?: tr
+            repo.upsertTransfer(fresh.copy(status = "in_progress", transferredBytes = fresh.transferredBytes + delta))
+        }
         writeJson(
             out,
             200,
             JSONObject().apply {
                 put("verified", true)
-                put("receivedChunks", item.receivedChunks.size)
+                put("receivedChunks", receivedCount)
                 put("totalChunks", item.totalChunks)
             }
         )
     }
 
-    private fun handleCommit(transferId: String, peer: TrustedDevice, out: OutputStream) {
+    private fun handleCommit(transferId: String, req: HttpRequest, peer: TrustedDevice, out: OutputStream) {
         if (!ProtocolValidation.isValidTransferId(transferId)) {
             writeJson(out, 400, JSONObject().put("error", "invalid transferId"))
             return
@@ -599,6 +607,19 @@ class BridgeHttpServer(
             writeJson(out, 409, JSONObject().put("error", "transfer cannot be committed in status: ${tr.status}"))
             return
         }
+        val commitDigests = mutableMapOf<Int, String>()
+        if (req.body.isNotEmpty()) {
+            val bodyJson = runCatching { JSONObject(req.body.toString(Charsets.UTF_8)) }.getOrNull()
+            val arr = bodyJson?.optJSONArray("itemDigests")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val idx = o.optInt("itemIndex", -1)
+                    val sha = o.optString("sha256").trim()
+                    if (idx >= 0 && sha.isNotEmpty()) commitDigests[idx] = sha
+                }
+            }
+        }
         val savedPaths = JSONArray()
         for (item in tr.items) {
             if (tr.kind == "text" || tr.kind == "url") {
@@ -610,13 +631,21 @@ class BridgeHttpServer(
                 writeJson(out, 409, JSONObject().put("error", "missing chunks"))
                 return
             }
+            val manifestSha = item.sha256Expected
+            val commitSha = commitDigests[item.itemIndex].orEmpty()
+            if (manifestSha.isNotBlank() && commitSha.isNotBlank() && !manifestSha.equals(commitSha, ignoreCase = true)) {
+                repo.upsertTransfer(tr.copy(status = "failed", errorMsg = "Commit digest conflicts with manifest digest"))
+                writeJson(out, 422, JSONObject().put("error", "Commit digest conflicts with manifest digest"))
+                return
+            }
+            val expectedSha = manifestSha.ifBlank { commitSha }
             val actualSha = fileSha256(stage)
-            if (item.sha256Expected.isNotBlank() && !actualSha.equals(item.sha256Expected, ignoreCase = true)) {
+            if (expectedSha.isNotBlank() && !actualSha.equals(expectedSha, ignoreCase = true)) {
                 repo.upsertTransfer(tr.copy(status = "failed", errorMsg = "SHA-256 verification failed"))
                 writeJson(out, 422, JSONObject().put("error", "SHA-256 mismatch"))
                 return
             }
-            val saved = saveToDownloads(stage, item.relPath, item.sha256Expected, tr.conflictPolicy)
+            val saved = saveToDownloads(stage, item.relPath, expectedSha, tr.conflictPolicy)
             if (saved == null) {
                 item.status = "skipped"
                 continue

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -979,5 +980,154 @@ func TestTrustedPeerPresenceWithoutMDNS(t *testing.T) {
 	}
 	if checkOnline(mac, staleID) {
 		t.Fatalf("expected stale duplicate device %s to remain offline after verified TLS probe", staleID[:12])
+	}
+}
+
+func TestStreamingParallelTransferAndCommitDigestVerification(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	mac, err := NewEngine(Config{
+		DataDir:     filepath.Join(t.TempDir(), "mac-data"),
+		DownloadDir: filepath.Join(t.TempDir(), "mac-dl"),
+		DeviceName:  "MacSender",
+		OSName:      "darwin",
+		ListenAddr:  "127.0.0.1:0",
+		ChunkSize:   64 * 1024,
+		DisableMDNS: true,
+	})
+	if err != nil {
+		t.Fatalf("new mac: %v", err)
+	}
+	defer mac.Stop(ctx)
+
+	rxDir := filepath.Join(t.TempDir(), "rx-dl")
+	rx, err := NewEngine(Config{
+		DataDir:     filepath.Join(t.TempDir(), "rx-data"),
+		DownloadDir: rxDir,
+		DeviceName:  "LinuxReceiver",
+		OSName:      "linux",
+		ListenAddr:  "127.0.0.1:0",
+		ChunkSize:   64 * 1024,
+		DisableMDNS: true,
+	})
+	if err != nil {
+		t.Fatalf("new rx: %v", err)
+	}
+	defer rx.Stop(ctx)
+
+	if err := mac.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := rx.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	qr, err := rx.GenerateQR()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mac.PairByQR(ctx, qr.URI); err != nil {
+		t.Fatal(err)
+	}
+	rxCfg := rx.GetSettings()
+	rxCfg.AutoAcceptTrusted = true
+	if err := rx.UpdateSettings(rxCfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a 6-chunk binary payload (> 4 workers so parallel scheduling exercises queues).
+	payload := bytes.Repeat([]byte("BRIDGE-PARALLEL-CHUNK-0123456789"), 12*1024) // 384 KiB
+	srcPath := filepath.Join(t.TempDir(), "parallel.bin")
+	if err := os.WriteFile(srcPath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expectedSHA := transfer.HashBytes(payload)
+
+	tr, err := mac.SendFiles(ctx, rx.Identity().DeviceID, []string{srcPath})
+	if err != nil {
+		t.Fatalf("SendFiles: %v", err)
+	}
+	if tr.Items[0].SHA256Expected != "" {
+		t.Fatalf("expected empty manifest sha256 for streaming fast-start, got %s", tr.Items[0].SHA256Expected)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		list, _ := mac.ListTransfers("", 10)
+		var cur *TransferRecord
+		for i := range list {
+			if list[i].ID == tr.ID {
+				cur = &list[i]
+				break
+			}
+		}
+		if cur != nil && cur.Status == storage.StatusCompleted {
+			break
+		}
+		if cur != nil && cur.Status == storage.StatusFailed {
+			t.Fatalf("streaming transfer failed: %s", cur.ErrorMsg)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for streaming transfer completion")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	gotBytes, err := os.ReadFile(filepath.Join(rxDir, "parallel.bin"))
+	if err != nil {
+		t.Fatalf("read received file: %v", err)
+	}
+	if transfer.HashBytes(gotBytes) != expectedSHA {
+		t.Fatalf("received file SHA-256 mismatch")
+	}
+
+	// Tampered commit digest must be rejected with HTTP 422.
+	txClient := &http.Client{
+		Transport: &http.Transport{
+			TLSClientConfig: mac.identity.ClientTLSConfig(rx.Identity().DeviceID, ""),
+		},
+	}
+	badTransferID := "11111111-2222-3333-4444-555555555555"
+	badData := []byte("hello streaming integrity")
+	initPayload, _ := json.Marshal(transfer.InitRequest{
+		TransferID:     badTransferID,
+		SenderDeviceID: mac.Identity().DeviceID,
+		SenderName:     "MacSender",
+		Kind:           "file",
+		Items: []transfer.ItemManifest{
+			{
+				ItemIndex:      0,
+				RelPath:        "tampered.txt",
+				SizeBytes:      int64(len(badData)),
+				SHA256Expected: "",
+				ChunkSize:      64 * 1024,
+				TotalChunks:    1,
+			},
+		},
+	})
+	resp, err := txClient.Post(fmt.Sprintf("https://%s/v1/transfers/init", rx.Addr()), "application/json", bytes.NewReader(initPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	putReq, _ := http.NewRequest(http.MethodPut, fmt.Sprintf("https://%s/v1/transfers/%s/chunks/0/0", rx.Addr(), badTransferID), bytes.NewReader(badData))
+	putReq.Header.Set("X-Chunk-SHA256", transfer.HashBytes(badData))
+	resp, err = txClient.Do(putReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	tamperedCommit, _ := json.Marshal(transfer.CommitRequest{
+		ItemDigests: []transfer.CommitItemDigest{
+			{ItemIndex: 0, SHA256: strings.Repeat("0", 64)},
+		},
+	})
+	resp, err = txClient.Post(fmt.Sprintf("https://%s/v1/transfers/%s/commit", rx.Addr(), badTransferID), "application/json", bytes.NewReader(tamperedCommit))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 on tampered commit digest, got %d", resp.StatusCode)
 	}
 }

@@ -135,6 +135,10 @@ class BridgeClient(
         val builder = OkHttpClient.Builder()
             .sslSocketFactory(sslCtx.socketFactory, tm)
             .hostnameVerifier { _, _ -> true }
+            .dispatcher(okhttp3.Dispatcher().apply {
+                maxRequests = 16
+                maxRequestsPerHost = 6
+            })
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
@@ -384,13 +388,13 @@ class BridgeClient(
         val transferId = UUID.randomUUID().toString()
         cancelReasons.remove(transferId)
         val items = entries.mapIndexed { idx, (uri, relPath) ->
-            val (size, sha) = computeSizeAndSha256(resolver, uri)
+            val size = queryFileSize(resolver, uri)
             val totalChunks = if (size == 0L) 1 else ((size + CHUNK_SIZE - 1) / CHUNK_SIZE).toInt()
             TransferItemState(
                 itemIndex = idx,
                 relPath = relPath,
                 sizeBytes = size,
-                sha256Expected = sha,
+                sha256Expected = "",
                 chunkSize = CHUNK_SIZE.toLong(),
                 totalChunks = totalChunks,
                 sourceUri = uri.toString(),
@@ -480,57 +484,94 @@ class BridgeClient(
                 }
             }
 
-            var sentTotal = tr.items.sumOf { item ->
-                val missingCount = missingByItem[item.itemIndex]?.size ?: item.totalChunks
-                val doneChunks = (item.totalChunks - missingCount).coerceAtLeast(0)
-                (doneChunks.toLong() * item.chunkSize).coerceAtMost(item.sizeBytes)
-            }
-            tr = tr.copy(status = "in_progress", transferredBytes = sentTotal)
+            val sentTotal = java.util.concurrent.atomic.AtomicLong(
+                tr.items.sumOf { item ->
+                    val missingCount = missingByItem[item.itemIndex]?.size ?: item.totalChunks
+                    val doneChunks = (item.totalChunks - missingCount).coerceAtLeast(0)
+                    (doneChunks.toLong() * item.chunkSize).coerceAtMost(item.sizeBytes)
+                },
+            )
+            tr = tr.copy(status = "in_progress", transferredBytes = sentTotal.get())
             repo.upsertTransfer(tr)
 
             val started = System.currentTimeMillis()
-            var lastDbSaveMs = 0L
+            val lastDbSaveMs = java.util.concurrent.atomic.AtomicLong(0L)
+            val commitDigests = JSONArray()
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+            val inFlight = java.util.concurrent.Semaphore(4)
+            val firstError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+            val progressLock = Any()
 
-            for (item in tr.items) {
-                val missing = missingByItem[item.itemIndex] ?: (0 until item.totalChunks).toSet()
-                if (missing.isEmpty()) continue
-                val uri = Uri.parse(item.sourceUri)
-                resolver.openInputStream(uri)?.use { inp ->
-                    val buf = ByteArray(CHUNK_SIZE)
-                    var chunkIdx = 0
-                    while (true) {
-                        cancelReasons[tr.id]?.let { reason ->
-                            repo.upsertTransfer(tr.copy(status = reason))
-                            return
+            try {
+                for (item in tr.items) {
+                    val missing = missingByItem[item.itemIndex] ?: (0 until item.totalChunks).toSet()
+                    val md = MessageDigest.getInstance("SHA-256")
+                    val futures = mutableListOf<java.util.concurrent.Future<*>>()
+                    val uri = Uri.parse(item.sourceUri)
+                    resolver.openInputStream(uri)?.use { inp ->
+                        val buf = ByteArray(CHUNK_SIZE)
+                        var chunkIdx = 0
+                        while (true) {
+                            cancelReasons[tr.id]?.let { reason ->
+                                repo.upsertTransfer(tr.copy(status = reason))
+                                return
+                            }
+                            firstError.get()?.let { throw it }
+                            val read = readFully(inp, buf)
+                            if (read <= 0 && chunkIdx > 0) break
+                            val slice = if (read <= 0) ByteArray(0) else buf.copyOf(read)
+                            md.update(slice)
+                            if (chunkIdx in missing) {
+                                val currentIdx = chunkIdx
+                                val chunkHash = BridgeIdentity.sha256Hex(slice)
+                                inFlight.acquire()
+                                val f = pool.submit {
+                                    try {
+                                        if (firstError.get() != null || cancelReasons.containsKey(tr.id)) return@submit
+                                        putChunkWithRetry(client, baseUrl, tr.id, item.itemIndex, currentIdx, slice, chunkHash)
+                                        synchronized(item.receivedChunks) {
+                                            item.receivedChunks.add(currentIdx)
+                                        }
+                                        val totalNow = sentTotal.addAndGet(slice.size.toLong())
+                                        val elapsedSec = ((System.currentTimeMillis() - started).coerceAtLeast(100L)) / 1000.0
+                                        val now = System.currentTimeMillis()
+                                        val prevSave = lastDbSaveMs.get()
+                                        val persist = (now - prevSave) > 400L || currentIdx == item.totalChunks - 1
+                                        if (persist) lastDbSaveMs.set(now)
+                                        synchronized(progressLock) {
+                                            tr = tr.copy(
+                                                status = "in_progress",
+                                                transferredBytes = totalNow.coerceAtMost(tr.totalBytes),
+                                                speedBytesPerSec = (totalNow / elapsedSec).toLong(),
+                                            )
+                                            repo.upsertTransfer(tr, persistToDb = persist)
+                                        }
+                                    } catch (t: Throwable) {
+                                        firstError.compareAndSet(null, t)
+                                    } finally {
+                                        inFlight.release()
+                                    }
+                                }
+                                futures.add(f)
+                            }
+                            chunkIdx++
+                            if (read < CHUNK_SIZE) break
                         }
-                        val read = readFully(inp, buf)
-                        if (read <= 0 && chunkIdx > 0) break
-                        val slice = if (read <= 0) ByteArray(0) else buf.copyOf(read)
-                        if (chunkIdx in missing) {
-                            val chunkHash = BridgeIdentity.sha256Hex(slice)
-                            putChunkWithRetry(client, baseUrl, tr.id, item.itemIndex, chunkIdx, slice, chunkHash)
-                            item.receivedChunks.add(chunkIdx)
-                            sentTotal += slice.size
-                            val elapsedSec = ((System.currentTimeMillis() - started).coerceAtLeast(100L)) / 1000.0
-                            val now = System.currentTimeMillis()
-                            val persist = (now - lastDbSaveMs) > 400L || chunkIdx == item.totalChunks - 1
-                            if (persist) lastDbSaveMs = now
-                            tr = tr.copy(
-                                status = "in_progress",
-                                transferredBytes = sentTotal.coerceAtMost(tr.totalBytes),
-                                speedBytesPerSec = (sentTotal / elapsedSec).toLong(),
-                            )
-                            repo.upsertTransfer(tr, persistToDb = persist)
-                        }
-                        chunkIdx++
-                        if (read < CHUNK_SIZE) break
-                    }
-                } ?: error("Could not read ${item.relPath}")
+                    } ?: error("Could not read ${item.relPath}")
+
+                    futures.forEach { it.get() }
+                    firstError.get()?.let { throw it }
+                    val wholeFileSha = md.digest().joinToString("") { "%02x".format(it) }
+                    commitDigests.put(JSONObject().put("itemIndex", item.itemIndex).put("sha256", wholeFileSha))
+                }
+            } finally {
+                pool.shutdownNow()
             }
 
+            val commitBody = JSONObject().put("itemDigests", commitDigests).toString()
             val commitReq = Request.Builder()
                 .url("$baseUrl/v1/transfers/${tr.id}/commit")
-                .post(ByteArray(0).toRequestBody(null))
+                .post(commitBody.toRequestBody("application/json".toMediaType()))
                 .build()
             client.newCall(commitReq).execute().use { r ->
                 if (!r.isSuccessful) error("Commit failed (${r.code}): ${r.body?.string()}")
@@ -946,6 +987,18 @@ class BridgeClient(
             if (c.moveToFirst()) return c.getString(0)
         }
         return uri.lastPathSegment ?: "bridge-file.bin"
+    }
+
+    private fun queryFileSize(resolver: ContentResolver, uri: Uri): Long {
+        resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) {
+                val sz = c.getLong(0)
+                if (sz >= 0L) return sz
+            }
+        }
+        return runCatching {
+            resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+        }.getOrDefault(-1L).let { if (it >= 0L) it else computeSizeAndSha256(resolver, uri).first }
     }
 
     private fun computeSizeAndSha256(resolver: ContentResolver, uri: Uri): Pair<Long, String> {

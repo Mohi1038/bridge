@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bridge-connect/bridge/core/internal/browse"
@@ -325,7 +326,8 @@ func (n *Node) clientForPeer(peer storage.TrustedDevice) *http.Client {
 				}
 				return nil, err
 			},
-			MaxIdleConnsPerHost: 4,
+			MaxIdleConnsPerHost: 8,
+			MaxConnsPerHost:     8,
 			IdleConnTimeout:     90 * time.Second,
 		},
 	}
@@ -826,6 +828,21 @@ func (n *Node) handleCommitTransfer(w http.ResponseWriter, r *http.Request, peer
 		return
 	}
 
+	var commitReq transfer.CommitRequest
+	if r.Body != nil {
+		dec := json.NewDecoder(io.LimitReader(r.Body, maxJSONBodyBytes))
+		if err := dec.Decode(&commitReq); err != nil && !errors.Is(err, io.EOF) {
+			writeJSONError(w, http.StatusBadRequest, "invalid commit payload: "+err.Error())
+			return
+		}
+	}
+	commitDigests := make(map[int]string, len(commitReq.ItemDigests))
+	for _, d := range commitReq.ItemDigests {
+		if strings.TrimSpace(d.SHA256) != "" {
+			commitDigests[d.ItemIndex] = strings.TrimSpace(d.SHA256)
+		}
+	}
+
 	cfg := n.getSettings()
 	savedPaths := make([]string, 0, len(tr.Items))
 
@@ -843,19 +860,29 @@ func (n *Node) handleCommitTransfer(w http.ResponseWriter, r *http.Request, peer
 			_ = os.Truncate(item.StagingPath, item.SizeBytes)
 		}
 
+		expectedSHA := item.SHA256Expected
+		if commitSHA := commitDigests[item.ItemIndex]; commitSHA != "" {
+			if expectedSHA != "" && !strings.EqualFold(expectedSHA, commitSHA) {
+				_ = n.store.UpdateTransferStatus(tr.ID, storage.StatusFailed, -1, "commit digest conflicts with manifest digest")
+				writeJSONError(w, http.StatusUnprocessableEntity, "commit digest conflicts with manifest digest")
+				return
+			}
+			expectedSHA = commitSHA
+		}
+
 		destPath, err := transfer.ResolveSafeDestination(cfg.DownloadDir, item.RelPath)
 		if err != nil {
 			_ = n.store.UpdateTransferStatus(tr.ID, storage.StatusFailed, -1, err.Error())
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		res, err := transfer.PromoteStagedFile(item.StagingPath, destPath, item.SHA256Expected, tr.ConflictPolicy)
+		res, err := transfer.PromoteStagedFile(item.StagingPath, destPath, expectedSHA, tr.ConflictPolicy)
 		if err != nil {
 			_ = n.store.UpdateTransferStatus(tr.ID, storage.StatusFailed, -1, err.Error())
 			writeJSONError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
-		actualSHA := item.SHA256Expected
+		actualSHA := expectedSHA
 		if res.Status == "completed" {
 			if h, err := transfer.FileSHA256(res.FinalPath); err == nil {
 				actualSHA = h
@@ -1142,7 +1169,7 @@ func (n *Node) SendFiles(ctx context.Context, peer storage.TrustedDevice, addr s
 	if chunkSize <= 0 {
 		chunkSize = transfer.DefaultChunkSize
 	}
-	specs, kind, err := transfer.ScanLocalPaths(paths)
+	specs, kind, err := transfer.ScanLocalPathsFast(paths)
 	if err != nil {
 		return nil, err
 	}
@@ -1373,7 +1400,7 @@ func (n *Node) sendInitAndCommitText(ctx context.Context, tr *storage.TransferRe
 			return err
 		}
 	}
-	return n.callCommit(ctx, client, tr.PeerAddr, tr.ID)
+	return n.callCommit(ctx, client, tr.PeerAddr, tr.ID, nil)
 }
 
 func (n *Node) runOutboundTransfer(parentCtx context.Context, transferID string, peer storage.TrustedDevice) {
@@ -1436,53 +1463,122 @@ func (n *Node) runOutboundTransfer(parentCtx context.Context, transferID string,
 	}
 
 	startTime := time.Now()
-	var sessionBytes int64
+	var sessionBytes atomic.Int64
+	var dbMu sync.Mutex
+	digests := make([]transfer.CommitItemDigest, 0, len(tr.Items))
 
+	failTransfer := func(err error) {
+		if ctx.Err() == nil && err != nil {
+			_ = n.store.UpdateTransferStatus(tr.ID, storage.StatusFailed, -1, err.Error())
+			if updated, _ := n.store.GetTransfer(tr.ID); updated != nil {
+				n.emit(Event{Type: "transfer:updated", Payload: updated})
+			}
+		}
+	}
+
+	const chunkWorkers = 4
 	for _, item := range tr.Items {
 		missing, ok := missingMap[item.ItemIndex]
 		if !ok {
 			missing = transfer.MissingChunksFromBitmap(item.ChunkBitmap, item.TotalChunks)
 		}
-		for _, chunkIdx := range missing {
-			if ctx.Err() != nil {
-				return
+
+		var hashWg sync.WaitGroup
+		var computedSHA string
+		var hashErr error
+		if item.SHA256Expected == "" {
+			hashWg.Add(1)
+			go func(srcPath string) {
+				defer hashWg.Done()
+				computedSHA, hashErr = transfer.FileSHA256(srcPath)
+			}(item.SourcePath)
+		} else {
+			computedSHA = item.SHA256Expected
+		}
+
+		if len(missing) > 0 {
+			workerCtx, cancelWorkers := context.WithCancel(ctx)
+			chunkJobs := make(chan int, len(missing))
+			for _, idx := range missing {
+				chunkJobs <- idx
 			}
-			chunkData, chunkSHA, err := transfer.ReadFileChunk(item.SourcePath, chunkIdx, item.ChunkSize, item.SizeBytes)
-			if err != nil {
-				_ = n.store.UpdateTransferStatus(tr.ID, storage.StatusFailed, -1, err.Error())
-				return
-			}
-			if err := n.putChunkWithRetry(ctx, client, tr.PeerAddr, tr.ID, item.ItemIndex, chunkIdx, chunkData, chunkSHA); err != nil {
-				if ctx.Err() == nil {
-					_ = n.store.UpdateTransferStatus(tr.ID, storage.StatusFailed, -1, err.Error())
-					if updated, _ := n.store.GetTransfer(tr.ID); updated != nil {
-						n.emit(Event{Type: "transfer:updated", Payload: updated})
-					}
+			close(chunkJobs)
+
+			var firstErr error
+			var errMu sync.Mutex
+			setErr := func(err error) {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+					cancelWorkers()
 				}
-				return
+				errMu.Unlock()
 			}
 
-			_, _, _ = n.store.MarkChunkReceived(tr.ID, item.ItemIndex, chunkIdx, int64(len(chunkData)))
-			sessionBytes += int64(len(chunkData))
-			if chunkIdx == item.TotalChunks-1 || n.shouldEmitProgress(tr.ID) {
-				elapsed := time.Since(startTime).Seconds()
-				speed := int64(0)
-				if elapsed > 0.05 {
-					speed = int64(float64(sessionBytes) / elapsed)
-				}
-				if updated, err := n.store.GetTransfer(tr.ID); err == nil && updated != nil {
-					updated.SpeedBytesPerSec = speed
-					n.emit(Event{Type: "transfer:updated", Payload: updated})
-				}
+			nWorkers := chunkWorkers
+			if len(missing) < nWorkers {
+				nWorkers = len(missing)
 			}
+			var wg sync.WaitGroup
+			for w := 0; w < nWorkers; w++ {
+				wg.Add(1)
+				go func(it storage.TransferItem) {
+					defer wg.Done()
+					for chunkIdx := range chunkJobs {
+						if workerCtx.Err() != nil {
+							return
+						}
+						chunkData, chunkSHA, err := transfer.ReadFileChunk(it.SourcePath, chunkIdx, it.ChunkSize, it.SizeBytes)
+						if err != nil {
+							setErr(err)
+							return
+						}
+						if err := n.putChunkWithRetry(workerCtx, client, tr.PeerAddr, tr.ID, it.ItemIndex, chunkIdx, chunkData, chunkSHA); err != nil {
+							setErr(err)
+							return
+						}
+						dbMu.Lock()
+						_, _, _ = n.store.MarkChunkReceived(tr.ID, it.ItemIndex, chunkIdx, int64(len(chunkData)))
+						dbMu.Unlock()
+						totalNow := sessionBytes.Add(int64(len(chunkData)))
+						if chunkIdx == it.TotalChunks-1 || n.shouldEmitProgress(tr.ID) {
+							elapsed := time.Since(startTime).Seconds()
+							speed := int64(0)
+							if elapsed > 0.05 {
+								speed = int64(float64(totalNow) / elapsed)
+							}
+							if updated, err := n.store.GetTransfer(tr.ID); err == nil && updated != nil {
+								updated.SpeedBytesPerSec = speed
+								n.emit(Event{Type: "transfer:updated", Payload: updated})
+							}
+						}
+					}
+				}(item)
+			}
+			wg.Wait()
+			cancelWorkers()
+			if firstErr != nil {
+				hashWg.Wait()
+				failTransfer(firstErr)
+				return
+			}
+		}
+
+		hashWg.Wait()
+		if hashErr != nil {
+			failTransfer(hashErr)
+			return
+		}
+		if computedSHA != "" {
+			digests = append(digests, transfer.CommitItemDigest{
+				ItemIndex: item.ItemIndex,
+				SHA256:    computedSHA,
+			})
 		}
 	}
 
-	if err := n.callCommit(ctx, client, tr.PeerAddr, tr.ID); err != nil {
-		_ = n.store.UpdateTransferStatus(tr.ID, storage.StatusFailed, -1, err.Error())
-		if updated, _ := n.store.GetTransfer(tr.ID); updated != nil {
-			n.emit(Event{Type: "transfer:updated", Payload: updated})
-		}
+	if err := n.callCommit(ctx, client, tr.PeerAddr, tr.ID, digests); err != nil {
+		failTransfer(err)
 		return
 	}
 
@@ -1619,10 +1715,18 @@ func (n *Node) putChunkWithRetry(ctx context.Context, client *http.Client, addr,
 	return lastErr
 }
 
-func (n *Node) callCommit(ctx context.Context, client *http.Client, addr, transferID string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+addr+"/v1/transfers/"+transferID+"/commit", nil)
+func (n *Node) callCommit(ctx context.Context, client *http.Client, addr, transferID string, digests []transfer.CommitItemDigest) error {
+	var body io.Reader
+	if len(digests) > 0 {
+		raw, _ := json.Marshal(transfer.CommitRequest{ItemDigests: digests})
+		body = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+addr+"/v1/transfers/"+transferID+"/commit", body)
 	if err != nil {
 		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := client.Do(req)
 	if err != nil {
