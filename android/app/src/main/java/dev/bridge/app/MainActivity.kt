@@ -300,6 +300,35 @@ private fun BridgeAppScreen(
     var showHandoffDialog by remember { mutableStateOf(false) }
     var showWebShareDialog by remember { mutableStateOf(false) }
     var showRemoteBrowseDialog by remember { mutableStateOf(false) }
+    var probeTick by remember { mutableIntStateOf(0) }
+
+    // Direct TLS-verified /v1/health presence fallback so paired desktops stay Online even when mDNS misses.
+    LaunchedEffect(activeTrusted, probeTick) {
+        if (activeTrusted.isEmpty()) return@LaunchedEffect
+        while (true) {
+            withContext(Dispatchers.IO) {
+                activeTrusted.forEach { dev ->
+                    if (dev.lastIp.isBlank() || dev.port <= 0) return@forEach
+                    val reachable = client.probePeerHealth(dev.lastIp, dev.port, dev.deviceId)
+                    if (reachable) {
+                        discovery.recordProbedPeer(
+                            DiscoveredDevice(
+                                deviceId = dev.deviceId,
+                                name = dev.name,
+                                os = dev.os,
+                                host = dev.lastIp,
+                                port = dev.port,
+                                online = true,
+                            ),
+                        )
+                    } else {
+                        discovery.markProbedPeerOffline(dev.deviceId)
+                    }
+                }
+            }
+            kotlinx.coroutines.delay(15_000L)
+        }
+    }
 
     val pushCurrentClipboard: () -> Unit = {
         val peer = targetDevice
@@ -616,6 +645,7 @@ private fun BridgeAppScreen(
                         }
                     },
                     onDismissShared = onClearPendingShare,
+                    onRefreshPeers = { probeTick += 1 },
                     onPairDiscovered = { peer ->
                         pairPrefillAddr = "${peer.host}:${peer.port}"
                         showPairDialog = true
@@ -898,6 +928,7 @@ private fun HomeSection(
     onSendShared: () -> Unit,
     onSaveSharedToInbox: () -> Unit,
     onDismissShared: () -> Unit,
+    onRefreshPeers: () -> Unit,
     onPairDiscovered: (DiscoveredDevice) -> Unit,
 ) {
     val onlineMap = remember(discovered) { discovered.associateBy { it.deviceId } }
@@ -967,14 +998,31 @@ private fun HomeSection(
             }
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(if (onlineCount > 0) BridgeColors.Success else BridgeColors.TextSecondary),
-            )
-            Text("YOUR DEVICES · $onlineCount connected", fontSize = 11.sp, letterSpacing = 0.8.sp, color = BridgeColors.TextSecondary)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (onlineCount > 0) BridgeColors.Success else BridgeColors.TextSecondary),
+                )
+                Text("YOUR DEVICES · $onlineCount connected", fontSize = 11.sp, letterSpacing = 0.8.sp, color = BridgeColors.TextSecondary)
+            }
+            IconButton(
+                onClick = onRefreshPeers,
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    Icons.Outlined.Refresh,
+                    contentDescription = "Refresh device status",
+                    tint = BridgeColors.TextSecondary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
 
         if (trusted.isEmpty() && unpaired.isEmpty()) {

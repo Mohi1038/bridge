@@ -59,6 +59,37 @@ class BridgeClient(
     private fun peerBaseUrl(peer: TrustedDevice): String =
         if (peer.lastIp.isNotBlank() && peer.port > 0) "https://${peer.lastIp}:${peer.port}" else "https://relay.bridge.internal:443"
 
+    /**
+     * Probes a paired peer's direct LAN/VPN `/v1/health` endpoint over pinned TLS 1.3
+     * so devices show Online even on routers where mDNS multicast is flaky or blocked.
+     */
+    fun probePeerHealth(host: String, port: Int, expectedDeviceId: String): Boolean {
+        val cleanHost = host.trim()
+        if (cleanHost.isEmpty() || port <= 0 || expectedDeviceId.isBlank()) return false
+        return runCatching {
+            var verifiedPeer: VerifiedPeerCert? = null
+            val (sslCtx, tm) = identity.buildPinnedSSLContext(expectedDeviceId, null) { verifiedPeer = it }
+            val probeClient = OkHttpClient.Builder()
+                .sslSocketFactory(sslCtx.socketFactory, tm)
+                .hostnameVerifier { _, _ -> true }
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .readTimeout(2, TimeUnit.SECONDS)
+                .callTimeout(2, TimeUnit.SECONDS)
+                .build()
+            val req = Request.Builder()
+                .url("https://$cleanHost:$port/v1/health")
+                .get()
+                .build()
+            probeClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use false
+                val body = resp.body?.string().orEmpty()
+                val reportedId = JSONObject(body).optString("deviceId")
+                verifiedPeer?.deviceId.equals(expectedDeviceId, ignoreCase = true) &&
+                    reportedId.equals(expectedDeviceId, ignoreCase = true)
+            }
+        }.getOrDefault(false)
+    }
+
     private fun tlsClient(
         expectedDeviceId: String?,
         expectedCertSha256: String?,
