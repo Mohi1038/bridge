@@ -4,6 +4,9 @@ import {
   AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
+  Battery,
+  BatteryCharging,
+  BellRing,
   Check,
   Clipboard as ClipboardIcon,
   Copy,
@@ -374,6 +377,16 @@ export function App() {
         if (typeof data === 'string' && data) {
           void bridgeApi.openSafeURL(data);
         }
+      }),
+      rt.EventsOn('ui:select_device', (data) => {
+        if (typeof data === 'string' && data) {
+          setSelectedDeviceId(data);
+          setSection('home');
+        }
+      }),
+      rt.EventsOn('device:ping', (data) => {
+        const peerName = (data as { peerName?: string })?.peerName || 'Paired device';
+        notify(`Ping received from ${peerName}`, 'info');
       }),
     ];
 
@@ -1170,9 +1183,24 @@ export function App() {
                               <Star className="h-3.5 w-3.5 fill-current text-[var(--accent-warning)]" aria-label="Favorite" />
                             )}
                           </div>
-                          <div className="mt-1.5 mono tabular-nums text-[10px] text-[var(--text-secondary)]">
-                            {dev.deviceId.slice(0, 4).toUpperCase()} · {dev.deviceId.slice(4, 8).toUpperCase()}
-                            {isOnline && live?.latencyMs ? ` · ${live.latencyMs}ms` : ''}
+                          <div className="mt-1.5 flex items-center justify-between gap-2 mono tabular-nums text-[10px] text-[var(--text-secondary)]">
+                            <span>
+                              {dev.deviceId.slice(0, 4).toUpperCase()} · {dev.deviceId.slice(4, 8).toUpperCase()}
+                              {isOnline && live?.latencyMs ? ` · ${live.latencyMs}ms` : ''}
+                            </span>
+                            {live?.batteryLevel !== undefined && (
+                              <span
+                                className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)]"
+                                title={live.charging ? 'Charging' : 'Battery level'}
+                              >
+                                {live.charging ? (
+                                  <BatteryCharging className="h-3 w-3 text-[var(--accent-success)]" aria-hidden="true" />
+                                ) : (
+                                  <Battery className="h-3 w-3" aria-hidden="true" />
+                                )}
+                                <span>{live.batteryLevel}%</span>
+                              </span>
+                            )}
                           </div>
                           <div className="mt-2.5 flex items-center justify-between text-xs text-[var(--text-secondary)]">
                             <span className="flex items-center gap-1.5">
@@ -1947,6 +1975,19 @@ export function App() {
                                 <span className="text-xs text-[var(--text-secondary)]">
                                   {live?.online ? 'Online' : 'Offline'}
                                 </span>
+                                {live?.batteryLevel !== undefined && (
+                                  <span
+                                    className="mono tabular-nums inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)]"
+                                    title={live.charging ? 'Charging' : 'Battery level'}
+                                  >
+                                    {live.charging ? (
+                                      <BatteryCharging className="h-3 w-3 text-[var(--accent-success)]" aria-hidden="true" />
+                                    ) : (
+                                      <Battery className="h-3 w-3" aria-hidden="true" />
+                                    )}
+                                    <span>{live.batteryLevel}%</span>
+                                  </span>
+                                )}
                               </div>
                               <p className="mono tabular-nums mt-1 text-[11px] text-[var(--text-secondary)]">
                                 Pin: {dev.certSha256.slice(0, 16)}… · {dev.lastIp || 'No IP'}:{dev.port}
@@ -1954,6 +1995,21 @@ export function App() {
                             </div>
 
                             <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void bridgeApi
+                                    .pingDevice(dev.deviceId, 'ring')
+                                    .then(() => notify(`Ringing ${dev.name}…`, 'success'))
+                                    .catch((err: unknown) =>
+                                      setBannerError(err instanceof Error ? err.message : 'Ping failed'),
+                                    )
+                                }
+                                className="flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                              >
+                                <BellRing className="h-3 w-3" aria-hidden="true" />
+                                <span>Ping</span>
+                              </button>
                               <button
                                 type="button"
                                 disabled={isProbing}

@@ -132,6 +132,9 @@ class MainActivity : ComponentActivity() {
                     clipboardManager.setPrimaryClip(ClipData.newPlainText("Bridge", entry.content))
                 }
             },
+            onPingReceived = { peerName, reason ->
+                runOnUiThread { handleIncomingPing(peerName, reason) }
+            },
         )
         server.start()
         relayManager = RelayTunnelManager(identity, repo, server)
@@ -199,6 +202,30 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleShareIntent(intent)
+    }
+
+    private fun handleIncomingPing(peerName: String, reason: String) {
+        BridgeTransferService.notifyAlert(this, "Bridge · Ping from $peerName", "Your phone was pinged ($reason).")
+        runCatching {
+            val uri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
+                ?: android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
+            val ringtone = android.media.RingtoneManager.getRingtone(this, uri)
+            ringtone?.play()
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                runCatching { ringtone?.stop() }
+            }, 5_000L)
+        }
+        runCatching {
+            val effect = android.os.VibrationEffect.createWaveform(longArrayOf(0, 350, 150, 350, 150, 350), -1)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as android.os.VibratorManager
+                vm.defaultVibrator.vibrate(effect)
+            } else {
+                @Suppress("DEPRECATION")
+                val v = getSystemService(Context.VIBRATOR_SERVICE) as android.os.Vibrator
+                v.vibrate(effect)
+            }
+        }
     }
 
     private fun handleShareIntent(intent: Intent?) {
@@ -320,18 +347,9 @@ private fun BridgeAppScreen(
             withContext(Dispatchers.IO) {
                 activeTrusted.forEach { dev ->
                     if (dev.lastIp.isBlank() || dev.port <= 0) return@forEach
-                    val reachable = client.probePeerHealth(dev.lastIp, dev.port, dev.deviceId)
-                    if (reachable) {
-                        discovery.recordProbedPeer(
-                            DiscoveredDevice(
-                                deviceId = dev.deviceId,
-                                name = dev.name,
-                                os = dev.os,
-                                host = dev.lastIp,
-                                port = dev.port,
-                                online = true,
-                            ),
-                        )
+                    val probed = client.probePeerInfo(dev.lastIp, dev.port, dev.deviceId)
+                    if (probed != null) {
+                        discovery.recordProbedPeer(probed.copy(name = dev.name, os = dev.os))
                     } else {
                         discovery.markProbedPeerOffline(dev.deviceId)
                     }
@@ -795,6 +813,17 @@ private fun BridgeAppScreen(
                     onRejectPending = { repo.rejectPendingPair(it) },
                     onUpdateDevice = { repo.upsertTrustedDevice(it) },
                     onRevoke = { repo.revokeDevice(it) },
+                    onPingDevice = { dev ->
+                        scope.launch(Dispatchers.IO) {
+                            runCatching { client.pingPeer(dev, "ring") }
+                                .onSuccess {
+                                    withContext(Dispatchers.Main) { showToast("Pinged ${dev.name}") }
+                                }
+                                .onFailure { err ->
+                                    withContext(Dispatchers.Main) { showToast(err.message ?: "Ping failed") }
+                                }
+                        }
+                    },
                     onPairPeer = { peer ->
                         pairPrefillAddr = "${peer.host}:${peer.port}"
                         showPairDialog = true
@@ -1143,7 +1172,11 @@ private fun HomeSection(
                                 relayReady -> "Relay Ready"
                                 else -> "Saved"
                             }
-                            Text("${if (online) "Online ($pathLabel)" else pathLabel} · ${dev.os} · ${dev.lastIp.ifBlank { "relay" }}", fontSize = 11.sp, color = BridgeColors.TextSecondary)
+                            val livePeer = onlineMap[dev.deviceId]
+                            val batteryLabel = livePeer?.batteryLevel?.let { lvl ->
+                                " · $lvl%${if (livePeer.charging == true) " ⚡" else ""}"
+                            }.orEmpty()
+                            Text("${if (online) "Online ($pathLabel)" else pathLabel} · ${dev.os} · ${dev.lastIp.ifBlank { "relay" }}$batteryLabel", fontSize = 11.sp, color = BridgeColors.TextSecondary)
                         }
                         Text(
                             if (isSelected) "Selected" else "Select",
@@ -2125,8 +2158,10 @@ private fun DevicesSection(
     onRejectPending: (String) -> Unit,
     onUpdateDevice: (TrustedDevice) -> Unit,
     onRevoke: (String) -> Unit,
+    onPingDevice: (TrustedDevice) -> Unit,
     onPairPeer: (DiscoveredDevice) -> Unit,
 ) {
+    val onlineMap = remember(discovered) { discovered.associateBy { it.deviceId } }
     val trustedEndpoints = remember(trusted) { trusted.map { "${it.lastIp}:${it.port}" }.toSet() }
     val nearbyUnpaired = discovered.filter { d ->
         trusted.none { it.deviceId == d.deviceId } && "${d.host}:${d.port}" !in trustedEndpoints
@@ -2155,14 +2190,25 @@ private fun DevicesSection(
         }
 
         items(trusted, key = { it.deviceId }) { dev ->
+            val livePeer = onlineMap[dev.deviceId]
+            val batteryLabel = livePeer?.batteryLevel?.let { lvl ->
+                " · $lvl%${if (livePeer.charging == true) " ⚡" else ""}"
+            }.orEmpty()
             Surface(color = BridgeColors.Surface, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, BridgeColors.Border), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("${dev.name} (${dev.os})", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = BridgeColors.TextPrimary)
+                    Text("${dev.name} (${dev.os})$batteryLabel", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = BridgeColors.TextPrimary)
                     Text("${dev.lastIp}:${dev.port} · Pin ${dev.certSha256.take(16)}…", fontFamily = BridgeFontMono, fontSize = 11.sp, color = BridgeColors.TextSecondary)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        OutlinedButton(
+                            onClick = { onPingDevice(dev) },
+                            border = BorderStroke(1.dp, BridgeColors.Border),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text("Ping", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
+                        }
                         OutlinedButton(
                             onClick = { onUpdateDevice(dev.copy(autoAccept = !dev.autoAccept)) },
                             border = BorderStroke(1.dp, BridgeColors.Border),

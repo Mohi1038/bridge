@@ -65,6 +65,8 @@ export interface DiscoveredPeer {
   online: boolean;
   lastSeenAt: number;
   latencyMs?: number;
+  batteryLevel?: number;
+  charging?: boolean;
 }
 
 export interface TransferItem {

@@ -43,6 +43,7 @@ class BridgeHttpServer(
     private val repo: BridgeRepository,
     private val onIncomingApproval: (TransferRecord) -> Unit,
     private val onClipboardReceived: (ClipboardItem) -> Unit,
+    private val onPingReceived: (peerName: String, reason: String) -> Unit = { _, _ -> },
 ) {
     private val executor = Executors.newFixedThreadPool(16)
     private val chunkSemaphore = Semaphore(4)
@@ -240,6 +241,7 @@ class BridgeHttpServer(
                     }
                     req.method == "POST" && path == "/v1/clipboard" -> handleClipboard(req, trusted, out)
                     req.method == "POST" && path == "/v1/handoff" -> handleHandoff(req, trusted, out)
+                    req.method == "POST" && path == "/v1/ping" -> handlePing(req, trusted, out)
                     else -> writeJson(out, 404, JSONObject().put("error", "endpoint not found"))
                 }
             }
@@ -278,8 +280,33 @@ class BridgeHttpServer(
             put("publicKeyB64", identity.publicKeyB64)
             put("certSha256", identity.certSha256)
             put("port", cfg.listenPort)
+            readBatteryState()?.let { (lvl, chg) ->
+                put("batteryLevel", lvl)
+                put("charging", chg)
+            }
         }
         writeJson(out, 200, obj)
+    }
+
+    private fun readBatteryState(): Pair<Int, Boolean>? = runCatching {
+        val intent = context.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+            ?: return@runCatching null
+        val level = intent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1)
+        if (level < 0 || scale <= 0) return@runCatching null
+        val pct = ((level * 100f) / scale).toInt().coerceIn(0, 100)
+        val status = intent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
+        val charging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == android.os.BatteryManager.BATTERY_STATUS_FULL
+        pct to charging
+    }.getOrNull()
+
+    private fun handlePing(req: HttpRequest, peer: TrustedDevice, out: OutputStream) {
+        val body = runCatching { JSONObject(req.body.toString(Charsets.UTF_8)) }.getOrNull()
+        val reason = body?.optString("reason").orEmpty().ifBlank { "ring" }
+        repo.recordAuditLog("device_ping", peer.deviceId, "Ping ($reason) received from ${peer.name}", "info")
+        onPingReceived(peer.name, reason)
+        writeJson(out, 200, JSONObject().put("ok", true))
     }
 
     private fun handlePairRequest(req: HttpRequest, remoteIp: String, peerCert: X509Certificate?, out: OutputStream) {

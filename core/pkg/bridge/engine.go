@@ -604,6 +604,22 @@ func (e *Engine) probeTrustedPeers(ctx context.Context) {
 	wg.Wait()
 }
 
+// SetBatteryProvider registers a callback returning host battery level (0..100) and charging state.
+func (e *Engine) SetBatteryProvider(fn func() (level int, charging bool, ok bool)) {
+	if e.node != nil {
+		e.node.SetBatteryProvider(fn)
+	}
+}
+
+// PingDevice sends a ring/ping alert to a paired trusted device over mTLS.
+func (e *Engine) PingDevice(ctx context.Context, deviceID, reason string) error {
+	peer, addr, err := e.resolveTrustedPeerAddr(deviceID)
+	if err != nil {
+		return err
+	}
+	return e.node.PingPeer(ctx, peer, addr, reason)
+}
+
 // ListDiscoveredPeers returns discovered LAN/VPN peers merged with active WebSocket peers
 // and optional encrypted Relay presence.
 func (e *Engine) ListDiscoveredPeers() []discovery.DiscoveredPeer {

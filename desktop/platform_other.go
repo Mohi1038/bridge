@@ -34,6 +34,10 @@ func writeOSClipboard(text string) error {
 	return cmd.Run()
 }
 
+func readLocalBattery() (int, bool, bool) {
+	return 0, false, false
+}
+
 func configureLaunchAtStartup(enabled bool) error {
 	home, err := os.UserHomeDir()
 	if err != nil {

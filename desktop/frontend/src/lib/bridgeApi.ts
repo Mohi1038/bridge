@@ -135,4 +135,5 @@ export const bridgeApi = {
   checkForUpdates: () => invoke<UpdateCheckResult>('CheckForUpdates'),
   openSafeURL: (rawUrl: string) => invoke<void>('OpenSafeURL', rawUrl),
   openTransferLocation: (targetPath: string) => invoke<void>('OpenTransferLocation', targetPath),
+  pingDevice: (deviceId: string, reason = 'ring') => invoke<void>('PingDevice', deviceId, reason),
 };

@@ -36,6 +36,19 @@ func (a *App) maybeNotifyDesktopEvent(ev bridge.Event) {
 				dispatchNativeNotification("Bridge · Browser Drop", title)
 			}
 		}
+	case "device:ping":
+		if m, ok := ev.Payload.(map[string]string); ok {
+			peerName := m["peerName"]
+			if peerName == "" {
+				peerName = "Paired device"
+			}
+			dispatchNativeNotification("Bridge · Ping", "Ping received from "+peerName)
+			if goruntime.GOOS == "darwin" {
+				go func() {
+					_ = exec.Command("afplay", "/System/Library/Sounds/Glass.aiff").Start()
+				}()
+			}
+		}
 	}
 }
 

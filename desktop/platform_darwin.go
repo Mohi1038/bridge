@@ -8,8 +8,31 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 )
+
+var pmsetBatteryRe = regexp.MustCompile(`(\d{1,3})%`)
+
+func readLocalBattery() (int, bool, bool) {
+	out, err := exec.Command("pmset", "-g", "batt").Output()
+	if err != nil {
+		return 0, false, false
+	}
+	text := string(out)
+	m := pmsetBatteryRe.FindStringSubmatch(text)
+	if len(m) < 2 {
+		return 0, false, false
+	}
+	pct, err := strconv.Atoi(m[1])
+	if err != nil || pct < 0 || pct > 100 {
+		return 0, false, false
+	}
+	lower := strings.ToLower(text)
+	charging := strings.Contains(lower, "ac power") || (strings.Contains(lower, "charging") && !strings.Contains(lower, "discharging"))
+	return pct, charging, true
+}
 
 func readOSClipboard() (text string, sourceApp string, err error) {
 	out, err := exec.Command("pbpaste").Output()

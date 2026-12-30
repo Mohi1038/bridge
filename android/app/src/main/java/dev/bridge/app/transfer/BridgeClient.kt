@@ -20,6 +20,7 @@ import dev.bridge.app.data.RemoteFolderRootRecord
 import dev.bridge.app.data.TransferItemState
 import dev.bridge.app.data.TransferRecord
 import dev.bridge.app.data.TrustedDevice
+import dev.bridge.app.discovery.DiscoveredDevice
 import dev.bridge.app.relay.RelayTunnelManager
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -63,9 +64,12 @@ class BridgeClient(
      * Probes a paired peer's direct LAN/VPN `/v1/health` endpoint over pinned TLS 1.3
      * so devices show Online even on routers where mDNS multicast is flaky or blocked.
      */
-    fun probePeerHealth(host: String, port: Int, expectedDeviceId: String): Boolean {
+    fun probePeerHealth(host: String, port: Int, expectedDeviceId: String): Boolean =
+        probePeerInfo(host, port, expectedDeviceId) != null
+
+    fun probePeerInfo(host: String, port: Int, expectedDeviceId: String): DiscoveredDevice? {
         val cleanHost = host.trim()
-        if (cleanHost.isEmpty() || port <= 0 || expectedDeviceId.isBlank()) return false
+        if (cleanHost.isEmpty() || port <= 0 || expectedDeviceId.isBlank()) return null
         return runCatching {
             var verifiedPeer: VerifiedPeerCert? = null
             val (sslCtx, tm) = identity.buildPinnedSSLContext(expectedDeviceId, null) { verifiedPeer = it }
@@ -81,13 +85,45 @@ class BridgeClient(
                 .get()
                 .build()
             probeClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use false
+                if (!resp.isSuccessful) return@use null
                 val body = resp.body?.string().orEmpty()
-                val reportedId = JSONObject(body).optString("deviceId")
-                verifiedPeer?.deviceId.equals(expectedDeviceId, ignoreCase = true) &&
-                    reportedId.equals(expectedDeviceId, ignoreCase = true)
+                val obj = JSONObject(body)
+                val reportedId = obj.optString("deviceId")
+                if (!verifiedPeer?.deviceId.equals(expectedDeviceId, ignoreCase = true) ||
+                    !reportedId.equals(expectedDeviceId, ignoreCase = true)
+                ) {
+                    return@use null
+                }
+                val batteryLevel = if (obj.has("batteryLevel") && !obj.isNull("batteryLevel")) {
+                    obj.optInt("batteryLevel").takeIf { it in 0..100 }
+                } else null
+                val charging = if (obj.has("charging") && !obj.isNull("charging")) {
+                    obj.optBoolean("charging")
+                } else null
+                DiscoveredDevice(
+                    deviceId = reportedId,
+                    name = obj.optString("name", "Device"),
+                    os = obj.optString("os", "desktop"),
+                    host = cleanHost,
+                    port = port,
+                    online = true,
+                    batteryLevel = batteryLevel,
+                    charging = charging,
+                )
             }
-        }.getOrDefault(false)
+        }.getOrNull()
+    }
+
+    fun pingPeer(peer: TrustedDevice, reason: String = "ring") {
+        val client = tlsClient(peer.deviceId, null)
+        val payload = JSONObject().put("reason", reason)
+        val req = Request.Builder()
+            .url("${peerBaseUrl(peer)}/v1/ping")
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) error("Ping failed (${r.code})")
+        }
     }
 
     private fun tlsClient(

@@ -76,9 +76,10 @@ type Node struct {
 	lastEmit     map[string]time.Time
 	peerClients  map[string]*http.Client
 	wsConns      map[string]*websocket.Conn
-	relayDial    func(ctx context.Context, deviceID string) (net.Conn, error)
-	relayConns   chan net.Conn
-	relayStop    chan struct{}
+	relayDial       func(ctx context.Context, deviceID string) (net.Conn, error)
+	relayConns      chan net.Conn
+	relayStop       chan struct{}
+	batteryProvider func() (level int, charging bool, ok bool)
 }
 
 // NewNode constructs a Bridge protocol server/client node.
@@ -127,6 +128,13 @@ func (n *Node) SetBrowseService(svc *browse.Service) {
 	n.mu.Unlock()
 }
 
+// SetBatteryProvider attaches an optional host battery level/charging reader for /v1/health.
+func (n *Node) SetBatteryProvider(fn func() (level int, charging bool, ok bool)) {
+	n.mu.Lock()
+	n.batteryProvider = fn
+	n.mu.Unlock()
+}
+
 // AcceptRelayConn hands an accepted raw relay byte stream to the node's TLS 1.3 mTLS listener.
 func (n *Node) AcceptRelayConn(rawConn net.Conn) {
 	n.mu.RLock()
@@ -171,6 +179,7 @@ func (n *Node) Start(listenAddr string) error {
 	mux.HandleFunc("GET /v1/browse/roots", n.requireTrustedPeer(n.handleBrowseRoots))
 	mux.HandleFunc("GET /v1/browse/{folderId}/list", n.requireTrustedPeer(n.handleBrowseList))
 	mux.HandleFunc("GET /v1/browse/{folderId}/pull", n.requireTrustedPeer(n.handleBrowsePull))
+	mux.HandleFunc("POST /v1/ping", n.requireTrustedPeer(n.handlePing))
 	mux.HandleFunc("GET /v1/ws", n.requireTrustedPeer(n.handleWebSocket))
 
 	srv := &http.Server{
@@ -407,7 +416,7 @@ func (n *Node) requireTrustedPeer(next func(http.ResponseWriter, *http.Request, 
 
 func (n *Node) handleHealth(w http.ResponseWriter, r *http.Request) {
 	cfg := n.getSettings()
-	writeJSON(w, http.StatusOK, discovery.HealthInfo{
+	info := discovery.HealthInfo{
 		ProtocolVersion: "BRIDGE/1",
 		DeviceID:        n.identity.DeviceID,
 		Name:            cfg.DeviceName,
@@ -415,7 +424,66 @@ func (n *Node) handleHealth(w http.ResponseWriter, r *http.Request) {
 		PublicKeyB64:    n.identity.PublicKeyBase64(),
 		CertSHA256:      n.identity.CertSHA256,
 		Port:            n.Port(),
+	}
+	n.mu.RLock()
+	bp := n.batteryProvider
+	n.mu.RUnlock()
+	if bp != nil {
+		if lvl, chg, ok := bp(); ok && lvl >= 0 && lvl <= 100 {
+			info.BatteryLevel = &lvl
+			info.Charging = &chg
+		}
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (n *Node) handlePing(w http.ResponseWriter, r *http.Request, peer storage.TrustedDevice) {
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	_ = decodeJSONLimited(r.Body, &body)
+	reason := strings.TrimSpace(body.Reason)
+	if reason == "" {
+		reason = "ring"
+	}
+	_ = n.store.RecordAuditLog("device_ping", peer.DeviceID, fmt.Sprintf("Ping (%s) received from %s", reason, peer.Name), "info")
+	n.emit(Event{
+		Type: "device:ping",
+		Payload: map[string]string{
+			"deviceId": peer.DeviceID,
+			"peerName": peer.Name,
+			"reason":   reason,
+		},
 	})
+	cfg := n.getSettings()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"deviceId": n.identity.DeviceID,
+		"name":     cfg.DeviceName,
+	})
+}
+
+// PingPeer sends an authenticated ping/ring alert to a trusted peer over mTLS.
+func (n *Node) PingPeer(ctx context.Context, peer storage.TrustedDevice, addr, reason string) error {
+	if strings.TrimSpace(reason) == "" {
+		reason = "ring"
+	}
+	raw, _ := json.Marshal(map[string]string{"reason": reason})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+addr+"/v1/ping", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := n.clientForPeer(peer).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return fmt.Errorf("ping failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	return nil
 }
 
 func (n *Node) handlePairRequest(w http.ResponseWriter, r *http.Request) {

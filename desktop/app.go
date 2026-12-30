@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -36,6 +37,7 @@ func (a *App) startup(ctx context.Context) {
 		return
 	}
 	a.engine = eng
+	a.engine.SetBatteryProvider(readLocalBattery)
 	a.engine.Subscribe(func(ev bridge.Event) {
 		if a.ctx != nil {
 			runtime.EventsEmit(a.ctx, ev.Type, ev.Payload)
@@ -724,4 +726,160 @@ func (a *App) RotateExtensionToken() (bridge.ExtensionConfig, error) {
 		return bridge.ExtensionConfig{}, fmt.Errorf("engine not initialized")
 	}
 	return a.engine.RotateExtensionToken()
+}
+
+func (a *App) PingDevice(deviceID, reason string) error {
+	eng, err := a.requireEngine()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	return eng.PingDevice(ctx, deviceID, reason)
+}
+
+func (a *App) defaultTargetDevice() (bridge.TrustedDevice, bool) {
+	if a.engine == nil {
+		return bridge.TrustedDevice{}, false
+	}
+	trusted, err := a.engine.ListTrustedDevices(false)
+	if err != nil || len(trusted) == 0 {
+		return bridge.TrustedDevice{}, false
+	}
+	online := make(map[string]bool)
+	for _, p := range a.engine.ListDiscoveredPeers() {
+		if p.Online {
+			online[p.DeviceID] = true
+		}
+	}
+	for _, d := range trusted {
+		if d.Favorite && online[d.DeviceID] {
+			return d, true
+		}
+	}
+	for _, d := range trusted {
+		if online[d.DeviceID] {
+			return d, true
+		}
+	}
+	return trusted[0], true
+}
+
+func (a *App) SendPathsToDefaultPeer(paths []string) {
+	if a.engine == nil || len(paths) == 0 {
+		return
+	}
+	dev, ok := a.defaultTargetDevice()
+	if !ok {
+		dispatchNativeNotification("Bridge", "Pair a device before dropping files.")
+		a.showWindow()
+		return
+	}
+	if _, err := a.engine.SendFiles(context.Background(), dev.DeviceID, paths); err != nil {
+		dispatchNativeNotification("Bridge · Send Failed", err.Error())
+		return
+	}
+	dispatchNativeNotification("Bridge · Sending", fmt.Sprintf("Sending %d item(s) to %s", len(paths), dev.Name))
+}
+
+func (a *App) PickAndSendFilesToDefaultPeer() {
+	go func() {
+		dev, ok := a.defaultTargetDevice()
+		if !ok {
+			a.showWindow()
+			return
+		}
+		files, err := openNativeFilesDialog(a.ctx, "Select Files to Send to "+dev.Name)
+		if err != nil || len(files) == 0 {
+			return
+		}
+		a.SendPathsToDefaultPeer(files)
+	}()
+}
+
+func (a *App) SendClipboardToDefaultPeer() {
+	go func() {
+		if a.engine == nil {
+			return
+		}
+		dev, ok := a.defaultTargetDevice()
+		if !ok {
+			dispatchNativeNotification("Bridge", "Pair a device before sending clipboard.")
+			a.showWindow()
+			return
+		}
+		text, sourceApp, err := readOSClipboard()
+		if err != nil || strings.TrimSpace(text) == "" {
+			dispatchNativeNotification("Bridge", "Clipboard has no text to send.")
+			return
+		}
+		if _, err := a.engine.PushClipboard(context.Background(), dev.DeviceID, text, sourceApp); err != nil {
+			dispatchNativeNotification("Bridge · Clipboard Failed", err.Error())
+			return
+		}
+		dispatchNativeNotification("Bridge", "Clipboard sent to "+dev.Name)
+	}()
+}
+
+func (a *App) ToggleClipboardPaused() bool {
+	if a.engine == nil {
+		return false
+	}
+	next := !a.engine.IsClipboardPaused()
+	a.engine.SetClipboardPaused(next)
+	return next
+}
+
+func (a *App) SelectDeviceAndShow(deviceID string) {
+	a.showWindow()
+	if a.ctx != nil && deviceID != "" {
+		runtime.EventsEmit(a.ctx, "ui:select_device", deviceID)
+	}
+}
+
+func (a *App) TrayMenuStateJSON() string {
+	type trayPeer struct {
+		DeviceID     string `json:"deviceId"`
+		Name         string `json:"name"`
+		Online       bool   `json:"online"`
+		BatteryLevel *int   `json:"batteryLevel,omitempty"`
+		Charging     *bool  `json:"charging,omitempty"`
+	}
+	type trayState struct {
+		OnlineCount     int        `json:"onlineCount"`
+		ClipboardPaused bool       `json:"clipboardPaused"`
+		DefaultPeerName string     `json:"defaultPeerName"`
+		Peers           []trayPeer `json:"peers"`
+	}
+	st := trayState{Peers: []trayPeer{}}
+	if a.engine == nil {
+		b, _ := json.Marshal(st)
+		return string(b)
+	}
+	st.ClipboardPaused = a.engine.IsClipboardPaused()
+	liveByID := make(map[string]bridge.DiscoveredPeer)
+	for _, p := range a.engine.ListDiscoveredPeers() {
+		liveByID[p.DeviceID] = p
+	}
+	trusted, _ := a.engine.ListTrustedDevices(false)
+	for i, d := range trusted {
+		live := liveByID[d.DeviceID]
+		if live.Online {
+			st.OnlineCount++
+		}
+		if i < 5 {
+			st.Peers = append(st.Peers, trayPeer{
+				DeviceID:     d.DeviceID,
+				Name:         d.Name,
+				Online:       live.Online,
+				BatteryLevel: live.BatteryLevel,
+				Charging:     live.Charging,
+			})
+		}
+	}
+	if def, ok := a.defaultTargetDevice(); ok {
+		st.DefaultPeerName = def.Name
+	}
+	b, _ := json.Marshal(st)
+	return string(b)
 }

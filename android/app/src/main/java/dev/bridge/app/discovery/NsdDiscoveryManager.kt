@@ -16,6 +16,8 @@ data class DiscoveredDevice(
     val host: String,
     val port: Int,
     val online: Boolean = true,
+    val batteryLevel: Int? = null,
+    val charging: Boolean? = null,
 )
 
 /**

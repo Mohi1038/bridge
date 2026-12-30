@@ -137,6 +137,10 @@ func writeOSClipboard(text string) error {
 	return nil
 }
 
+func readLocalBattery() (int, bool, bool) {
+	return 0, false, false
+}
+
 func configureLaunchAtStartup(enabled bool) error {
 	const key = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
 	if !enabled {
