@@ -3,6 +3,29 @@
 All notable changes to Bridge are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases adhere to [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-31
+
+### Added
+- **Design system & theming:** Bundled Inter and JetBrains Mono fonts with System / Dark / Light theme support across Desktop, Android, and the Browser Extension.
+- **Android Notification Mirroring & Desktop 2FA/OTP Auto-Copy:** Opt-in `NotificationListenerService` with an OTP extractor (cue validation + false-positive filtering), mTLS `POST /v1/notifications`, echo-loop-safe clipboard auto-copy (runs even in Quiet Mode), live Desktop 2FA banner, and Home notifications card.
+- **Image Clipboard & Auto-Screenshot Sync:** Bidirectional PNG/JPEG clipboard sync (8 MiB raw cap, magic-byte validation, MRC-safe macOS `NSPasteboard` helper, Android `ClipData.newUri`) plus opt-in Auto-Screenshot Sync on Desktop and Android.
+- **Companion micro-features:** Live battery percentage and charging status in `/v1/health`, authenticated `POST /v1/ping` ("Ping / Ring Device"), rich dynamic macOS menu bar with **`BridgeTrayDropView` file-drop target**, and expanded Windows/Linux tray menu actions.
+- **Native OS shell integration & CLI:** One-click installable Right-Click **Send with Bridge** (macOS Finder Quick Action, Windows HKCU Explorer menu, Linux desktop entry), `--send` cold-start/single-instance handling, and `bridge send`, `bridge ping`, `bridge devices`, and `bridge share` CLI subcommands.
+- **Android Direct Share & WebShare file uploads:** Dynamic `ShortcutManagerCompat` share targets for top paired peers and streaming RFC 2046 multipart file uploads straight into `Downloads/Bridge` and Inbox from any browser (including Safari on iOS).
+- **Desktop UX & diagnostics:** Native `<dialog>` `⌘K` Command Palette with `>` Quick Actions, visual toasts, full-window drag-drop overlay, paste-to-send confirmation strip, 3-step onboarding card, one-click device connection diagnostics, stale duplicate cleanup, and one-time **Auto-Accept** setup inside pairing and incoming transfer dialogs.
+- **Zero-knowledge Relay tooling:** Injectable `DefaultRelayURL`, **Test Relay** health probe UI (`zero-knowledge-tls13-passthrough` + latency) on Desktop and Android, and 60-second deploy templates in `deploy/relay/` (`fly.toml`, `render.yaml`, `docker-compose.yml`, `Caddyfile`).
+
+### Performance
+- **Zero-delay streaming transfers:** Replaced blocking pre-hashes with fast metadata scans (`ScanLocalPathsFast` / `queryFileSize`), added 4-worker parallel chunk uploads overlapping whole-file SHA-256 computation, and enforced commit-time digest validation (`HTTP 422` on conflict/tamper).
+- **Faster multi-arch Docker CI:** Switched Docker builder stage to native `--platform=$BUILDPLATFORM` cross-compilation with Buildx caching and Go cache dependency paths.
+
+### Fixed
+- Desktop Inbox sidebar unread badge now tracks seen timestamps in `localStorage` and clears immediately when opening Inbox.
+- Android Inbox cards now show image thumbnails/file-type badges and one-tap **Share**; unified all Android dialogs onto `BridgeModalDialog`; added direct TLS-verified `/v1/health` presence fallback for paired peers.
+- Modernized temporary Web Share browser pages (Go & Android) with adaptive dark/light studio theme and interactive drag-and-drop uploads.
+- Fixed macOS Finder Quick Action visibility (`presentationMode = 15`, icon/background metadata), running-app `--send` handoff, and Wails second-instance `data.Args` parsing.
+- Updated `Mohi1038/homebrew-tap` Cask `zap` path to `~/.bridge`.
+
 ## [0.2.3] - 2026-12-21
 
 ### Fixed

@@ -3124,7 +3124,7 @@ private fun SettingsModal(
                             val ctx = LocalContext.current
                             val scope = rememberCoroutineScope()
                             val currentVersion = remember(ctx) {
-                                runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "0.2.3"
+                                runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "0.3.0"
                             }
                             var checkingUpdate by remember { mutableStateOf(false) }
                             var updateStatus by remember { mutableStateOf("") }
