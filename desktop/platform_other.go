@@ -38,6 +38,14 @@ func readLocalBattery() (int, bool, bool) {
 	return 0, false, false
 }
 
+func readOSClipboardImage() ([]byte, string, error) {
+	return nil, "", nil
+}
+
+func writeOSClipboardImage(_ []byte) error {
+	return nil
+}
+
 func configureLaunchAtStartup(enabled bool) error {
 	home, err := os.UserHomeDir()
 	if err != nil {

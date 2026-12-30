@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -36,8 +37,10 @@ import (
 )
 
 const (
-	maxJSONBodyBytes = 2 * 1024 * 1024
-	maxChunkBytes    = 8 * 1024 * 1024
+	maxJSONBodyBytes          = 2 * 1024 * 1024
+	maxClipboardImageBodyBytes = 16 * 1024 * 1024
+	maxClipboardImageRawBytes  = 8 * 1024 * 1024
+	maxChunkBytes             = 8 * 1024 * 1024
 )
 
 // Event represents a real-time notification sent to the desktop/mobile UI.
@@ -46,12 +49,15 @@ type Event struct {
 	Payload any    `json:"payload"`
 }
 
-// ClipboardPushPayload is sent over mTLS when pushing clipboard text or URLs.
+// ClipboardPushPayload is sent over mTLS when pushing clipboard text, URLs, or images.
 type ClipboardPushPayload struct {
 	SenderDeviceID string `json:"senderDeviceId"`
 	SenderName     string `json:"senderName"`
 	Content        string `json:"content"`
 	ContentType    string `json:"contentType"`
+	ImageBase64    string `json:"imageBase64,omitempty"`
+	MimeType       string `json:"mimeType,omitempty"`
+	FileName       string `json:"fileName,omitempty"`
 	SentAt         int64  `json:"sentAt"`
 }
 
@@ -936,10 +942,74 @@ func (n *Node) handleClipboardPush(w http.ResponseWriter, r *http.Request, peer 
 		return
 	}
 	var payload ClipboardPushPayload
-	if err := decodeJSONLimited(r.Body, &payload); err != nil {
+	dec := json.NewDecoder(io.LimitReader(r.Body, maxClipboardImageBodyBytes))
+	if err := dec.Decode(&payload); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+
+	if payload.ContentType == "image" && payload.ImageBase64 != "" {
+		rawImg, err := base64.StdEncoding.DecodeString(payload.ImageBase64)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid imageBase64")
+			return
+		}
+		if len(rawImg) == 0 || len(rawImg) > maxClipboardImageRawBytes {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "clipboard image exceeds 8 MiB limit")
+			return
+		}
+		mimeType, ext, ok := sniffClipboardImage(rawImg)
+		if !ok {
+			writeJSONError(w, http.StatusUnsupportedMediaType, "only PNG and JPEG clipboard images are supported")
+			return
+		}
+		baseName := filepath.Base(strings.TrimSpace(payload.FileName))
+		if baseName == "" || baseName == "." || baseName == "/" {
+			baseName = fmt.Sprintf("clipboard-%d%s", time.Now().UnixMilli(), ext)
+		}
+		clipDir := filepath.Join(cfg.DownloadDir, "Clipboard")
+		if err := os.MkdirAll(clipDir, 0o755); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		destPath, err := transfer.ResolveSafeDestination(clipDir, baseName)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := os.WriteFile(destPath, rawImg, 0o600); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		entry := storage.ClipboardEntry{
+			ID:           uuid.NewString(),
+			PeerDeviceID: peer.DeviceID,
+			PeerName:     peer.Name,
+			Direction:    "received",
+			ContentType:  "image",
+			Content:      destPath,
+			SHA256:       transfer.HashBytes(rawImg),
+			CreatedAt:    time.Now().UnixMilli(),
+		}
+		if err := n.store.AddClipboardEntry(entry); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		n.emit(Event{Type: "clipboard:image_received", Payload: map[string]any{
+			"entry":    entry,
+			"path":     destPath,
+			"mimeType": mimeType,
+		}})
+		n.emit(Event{Type: "clipboard:received", Payload: entry})
+		if n.inbox != nil {
+			if it, err := n.inbox.IngestClipboard(entry, ""); err == nil {
+				n.emit(Event{Type: "inbox:updated", Payload: it})
+			}
+		}
+		writeJSON(w, http.StatusOK, entry)
+		return
+	}
+
 	if strings.TrimSpace(payload.Content) == "" {
 		writeJSONError(w, http.StatusBadRequest, "empty clipboard content")
 		return
@@ -956,6 +1026,18 @@ func (n *Node) handleClipboardPush(w http.ResponseWriter, r *http.Request, peer 
 		}
 	}
 	writeJSON(w, http.StatusOK, entry)
+}
+
+func sniffClipboardImage(data []byte) (mimeType, ext string, ok bool) {
+	if len(data) >= 8 &&
+		data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47 &&
+		data[4] == 0x0D && data[5] == 0x0A && data[6] == 0x1A && data[7] == 0x0A {
+		return "image/png", ".png", true
+	}
+	if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+		return "image/jpeg", ".jpg", true
+	}
+	return "", "", false
 }
 
 func (n *Node) handleHandoffPush(w http.ResponseWriter, r *http.Request, peer storage.TrustedDevice) {
@@ -1364,6 +1446,64 @@ func (n *Node) PushClipboard(ctx context.Context, peer storage.TrustedDevice, ad
 		return storage.ClipboardEntry{}, fmt.Errorf("clipboard push rejected (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
 	return n.clipboard.RecordLocalSent(peer.DeviceID, peer.Name, content)
+}
+
+// PushClipboardImage sends a PNG/JPEG clipboard image (up to 8 MiB) over mTLS to a trusted peer.
+func (n *Node) PushClipboardImage(ctx context.Context, peer storage.TrustedDevice, addr string, imgBytes []byte, mimeType, fileName string) (storage.ClipboardEntry, error) {
+	if !peer.AllowClipboard {
+		return storage.ClipboardEntry{}, errors.New("clipboard permission disabled for peer")
+	}
+	if len(imgBytes) == 0 || len(imgBytes) > maxClipboardImageRawBytes {
+		return storage.ClipboardEntry{}, errors.New("clipboard image must be between 1 byte and 8 MiB")
+	}
+	sniffed, ext, ok := sniffClipboardImage(imgBytes)
+	if !ok {
+		return storage.ClipboardEntry{}, errors.New("unsupported clipboard image format (PNG/JPEG only)")
+	}
+	if mimeType == "" {
+		mimeType = sniffed
+	}
+	if strings.TrimSpace(fileName) == "" {
+		fileName = fmt.Sprintf("clipboard-%d%s", time.Now().UnixMilli(), ext)
+	}
+	cfg := n.getSettings()
+	payload := ClipboardPushPayload{
+		SenderDeviceID: n.identity.DeviceID,
+		SenderName:     cfg.DeviceName,
+		Content:        fileName,
+		ContentType:    "image",
+		ImageBase64:    base64.StdEncoding.EncodeToString(imgBytes),
+		MimeType:       mimeType,
+		FileName:       fileName,
+		SentAt:         time.Now().UnixMilli(),
+	}
+	raw, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+addr+"/v1/clipboard", bytes.NewReader(raw))
+	if err != nil {
+		return storage.ClipboardEntry{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := n.clientForPeer(peer).Do(req)
+	if err != nil {
+		return storage.ClipboardEntry{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return storage.ClipboardEntry{}, fmt.Errorf("clipboard image push rejected (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	entry := storage.ClipboardEntry{
+		ID:           uuid.NewString(),
+		PeerDeviceID: peer.DeviceID,
+		PeerName:     peer.Name,
+		Direction:    "sent",
+		ContentType:  "image",
+		Content:      fileName,
+		SHA256:       transfer.HashBytes(imgBytes),
+		CreatedAt:    time.Now().UnixMilli(),
+	}
+	_ = n.store.AddClipboardEntry(entry)
+	return entry, nil
 }
 
 // SendHandoff transmits a validated HandoffPackage over pinned mTLS to a paired peer.

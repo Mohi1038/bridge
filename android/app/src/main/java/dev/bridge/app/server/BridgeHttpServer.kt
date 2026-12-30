@@ -195,7 +195,7 @@ class BridgeHttpServer(
         }
 
         val contentLen = headers["content-length"]?.toIntOrNull() ?: 0
-        if (contentLen < 0 || contentLen > 8 * 1024 * 1024) return null
+        if (contentLen < 0 || contentLen > 16 * 1024 * 1024) return null
         val body = ByteArray(contentLen)
         var offset = 0
         while (offset < contentLen) {
@@ -692,6 +692,59 @@ class BridgeHttpServer(
             return
         }
         val body = runCatching { JSONObject(req.body.toString(Charsets.UTF_8)) }.getOrNull()
+        val contentType = body?.optString("contentType").orEmpty()
+        val imageB64 = body?.optString("imageBase64").orEmpty()
+        if (contentType == "image" && imageB64.isNotBlank()) {
+            val rawImg = runCatching { android.util.Base64.decode(imageB64, android.util.Base64.DEFAULT) }.getOrNull()
+            if (rawImg == null || rawImg.isEmpty() || rawImg.size > 8 * 1024 * 1024) {
+                writeJson(out, 413, JSONObject().put("error", "invalid or oversized clipboard image (max 8 MiB)"))
+                return
+            }
+            val (mime, ext) = sniffImageMagic(rawImg) ?: run {
+                writeJson(out, 415, JSONObject().put("error", "only PNG and JPEG clipboard images are supported"))
+                return
+            }
+            val rawName = body?.optString("fileName").orEmpty().ifBlank { "clipboard-${System.currentTimeMillis()}$ext" }
+            val safeName = MultipartStreamParser.sanitizeFileName(rawName)
+            val tmpFile = File.createTempFile("clip-", ext, repo.stagingDir)
+            val savedPath = try {
+                tmpFile.writeBytes(rawImg)
+                val shaHex = BridgeIdentity.sha256Hex(rawImg)
+                saveToDownloads(tmpFile, safeName, shaHex, "rename")
+            } finally {
+                tmpFile.delete()
+            }
+            if (savedPath == null) {
+                writeJson(out, 500, JSONObject().put("error", "failed to save clipboard image"))
+                return
+            }
+            val entry = ClipboardItem(
+                id = UUID.randomUUID().toString(),
+                peerDeviceId = peer.deviceId,
+                peerName = peer.name,
+                direction = "received",
+                contentType = "image",
+                content = savedPath,
+            )
+            repo.addClipboardItem(entry)
+            repo.createLocalInboxFile(
+                fileName = safeName,
+                localPath = savedPath,
+                sha256 = BridgeIdentity.sha256Hex(rawImg),
+                mimeType = mime,
+                sizeBytes = rawImg.size.toLong(),
+                tags = listOf("clipboard"),
+                deviceName = peer.name,
+            )
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                runCatching {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newUri(context.contentResolver, "Bridge Image", android.net.Uri.parse(savedPath)))
+                }
+            }
+            writeJson(out, 200, JSONObject().put("id", entry.id).put("received", true))
+            return
+        }
         val content = body?.optString("content").orEmpty()
         if (content.isBlank()) {
             writeJson(out, 400, JSONObject().put("error", "empty content"))
@@ -710,6 +763,21 @@ class BridgeHttpServer(
         repo.ingestClipboardToInbox(entry)
         onClipboardReceived(entry)
         writeJson(out, 200, JSONObject().put("id", entry.id).put("received", true))
+    }
+
+    private fun sniffImageMagic(bytes: ByteArray): Pair<String, String>? {
+        if (bytes.size >= 8 &&
+            bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte() &&
+            bytes[4] == 0x0D.toByte() && bytes[5] == 0x0A.toByte() &&
+            bytes[6] == 0x1A.toByte() && bytes[7] == 0x0A.toByte()
+        ) {
+            return "image/png" to ".png"
+        }
+        if (bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()) {
+            return "image/jpeg" to ".jpg"
+        }
+        return null
     }
 
     private fun handleHandoff(req: HttpRequest, peer: TrustedDevice, out: OutputStream) {

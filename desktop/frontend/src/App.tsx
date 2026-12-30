@@ -74,6 +74,7 @@ const DEFAULT_SETTINGS: Settings = {
   conflictPolicy: 'rename',
   autoAcceptTrusted: false,
   clipboardSync: false,
+  autoSyncScreenshots: false,
   quietMode: false,
   launchAtStartup: false,
   excludedClipboardApps: ['1Password', 'Bitwarden', 'Keychain Access', 'KeePassXC'],
@@ -1783,14 +1784,25 @@ export function App() {
                           <span>·</span>
                           <span>{formatRelativeTime(entry.createdAt)}</span>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => void handleCopyClipboardEntry(entry)}
-                          className="flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[var(--text-primary)]"
-                        >
-                          {copiedClipId === entry.id ? <Check className="h-3 w-3 text-[var(--accent-success)]" aria-hidden="true" /> : <Copy className="h-3 w-3" aria-hidden="true" />}
-                          <span>{copiedClipId === entry.id ? 'Copied' : 'Copy'}</span>
-                        </button>
+                        {entry.contentType === 'image' ? (
+                          <button
+                            type="button"
+                            onClick={() => void bridgeApi.openTransferLocation(entry.content)}
+                            className="flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[var(--text-primary)]"
+                          >
+                            <FolderOpen className="h-3 w-3" aria-hidden="true" />
+                            <span>Reveal Image</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyClipboardEntry(entry)}
+                            className="flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[var(--text-primary)]"
+                          >
+                            {copiedClipId === entry.id ? <Check className="h-3 w-3 text-[var(--accent-success)]" aria-hidden="true" /> : <Copy className="h-3 w-3" aria-hidden="true" />}
+                            <span>{copiedClipId === entry.id ? 'Copied' : 'Copy'}</span>
+                          </button>
+                        )}
                       </div>
                       <pre className="mono mt-2 max-h-32 overflow-x-auto whitespace-pre-wrap break-all rounded bg-[var(--bg-canvas)] p-2.5 text-xs text-[var(--text-primary)]">
                         {entry.content}

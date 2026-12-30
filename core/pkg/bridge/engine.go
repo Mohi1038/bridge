@@ -868,6 +868,47 @@ func (e *Engine) BroadcastClipboard(ctx context.Context, content, sourceApp stri
 	return sent, "", nil
 }
 
+// BroadcastClipboardImage pushes a copied PNG/JPEG image to all eligible paired peers.
+func (e *Engine) BroadcastClipboardImage(ctx context.Context, imgBytes []byte, mimeType, sourceApp string) (int, error) {
+	cfg := e.GetSettings()
+	if !cfg.ClipboardSync || e.IsClipboardPaused() {
+		return 0, nil
+	}
+	if len(imgBytes) == 0 || len(imgBytes) > 8*1024*1024 {
+		return 0, nil
+	}
+	if sourceApp != "" {
+		lowerApp := strings.ToLower(sourceApp)
+		for _, blocked := range cfg.ExcludedClipboardApps {
+			if blocked != "" && strings.Contains(lowerApp, strings.ToLower(blocked)) {
+				return 0, nil
+			}
+		}
+	}
+	devs, err := e.store.ListTrustedDevices(false)
+	if err != nil {
+		return 0, err
+	}
+	sent := 0
+	fileName := fmt.Sprintf("clipboard-%d.png", time.Now().UnixMilli())
+	if strings.Contains(strings.ToLower(mimeType), "jpeg") || strings.Contains(strings.ToLower(mimeType), "jpg") {
+		fileName = fmt.Sprintf("clipboard-%d.jpg", time.Now().UnixMilli())
+	}
+	for _, d := range devs {
+		if !d.AllowClipboard {
+			continue
+		}
+		addr := e.bestAddrForDevice(d)
+		if addr == "" {
+			continue
+		}
+		if _, err := e.node.PushClipboardImage(ctx, d, addr, imgBytes, mimeType, fileName); err == nil {
+			sent++
+		}
+	}
+	return sent, nil
+}
+
 // ListAuditLogs returns recent security audit entries.
 func (e *Engine) ListAuditLogs(limit int) ([]storage.AuditLogEntry, error) {
 	return e.store.ListAuditLogs(limit)

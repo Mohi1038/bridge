@@ -2,6 +2,13 @@
 
 package main
 
+/*
+#cgo LDFLAGS: -framework AppKit -framework Cocoa
+#include <stdlib.h>
+int bridgeReadClipboardImage(void **outData);
+int bridgeWriteClipboardImage(const void *data, int length);
+*/
+import "C"
 import (
 	"bytes"
 	"encoding/xml"
@@ -11,6 +18,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unsafe"
 )
 
 var pmsetBatteryRe = regexp.MustCompile(`(\d{1,3})%`)
@@ -47,6 +55,29 @@ func writeOSClipboard(text string) error {
 	cmd := exec.Command("pbcopy")
 	cmd.Stdin = bytes.NewBufferString(text)
 	return cmd.Run()
+}
+
+func readOSClipboardImage() ([]byte, string, error) {
+	var ptr unsafe.Pointer
+	n := int(C.bridgeReadClipboardImage(&ptr))
+	if n <= 0 || ptr == nil {
+		return nil, "", nil
+	}
+	defer C.free(ptr)
+	data := C.GoBytes(ptr, C.int(n))
+	appOut, _ := exec.Command("osascript", "-e", `tell application "System Events" to get name of first application process whose frontmost is true`).Output()
+	return data, strings.TrimSpace(string(appOut)), nil
+}
+
+func writeOSClipboardImage(pngBytes []byte) error {
+	if len(pngBytes) == 0 {
+		return nil
+	}
+	rc := int(C.bridgeWriteClipboardImage(unsafe.Pointer(&pngBytes[0]), C.int(len(pngBytes))))
+	if rc != 0 {
+		return os.ErrInvalid
+	}
+	return nil
 }
 
 func configureLaunchAtStartup(enabled bool) error {

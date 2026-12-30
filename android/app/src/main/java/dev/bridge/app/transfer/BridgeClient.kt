@@ -714,6 +714,45 @@ class BridgeClient(
         )
     }
 
+    fun pushClipboardImage(
+        peer: TrustedDevice,
+        imageBytes: ByteArray,
+        mimeType: String = "image/png",
+        fileName: String = "clipboard.png",
+    ) {
+        require(imageBytes.isNotEmpty() && imageBytes.size <= 8 * 1024 * 1024) {
+            "Clipboard image must be between 1 byte and 8 MiB"
+        }
+        val client = tlsClient(peer.deviceId, null)
+        val payload = JSONObject().apply {
+            put("senderDeviceId", identity.deviceId)
+            put("senderName", repo.getSettings().deviceName)
+            put("content", fileName)
+            put("contentType", "image")
+            put("imageBase64", android.util.Base64.encodeToString(imageBytes, android.util.Base64.NO_WRAP))
+            put("mimeType", mimeType)
+            put("fileName", fileName)
+            put("sentAt", System.currentTimeMillis())
+        }
+        val req = Request.Builder()
+            .url("${peerBaseUrl(peer)}/v1/clipboard")
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) error("Clipboard image rejected (${r.code}): ${r.body?.string()}")
+        }
+        repo.addClipboardItem(
+            ClipboardItem(
+                id = UUID.randomUUID().toString(),
+                peerDeviceId = peer.deviceId,
+                peerName = peer.name,
+                direction = "sent",
+                contentType = "image",
+                content = fileName,
+            )
+        )
+    }
+
     fun sendHandoff(
         peer: TrustedDevice,
         title: String,

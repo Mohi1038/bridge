@@ -28,6 +28,7 @@ export interface Settings {
   conflictPolicy: ConflictPolicy;
   autoAcceptTrusted: boolean;
   clipboardSync: boolean;
+  autoSyncScreenshots?: boolean;
   quietMode: boolean;
   launchAtStartup: boolean;
   excludedClipboardApps: string[];
@@ -112,7 +113,7 @@ export interface ClipboardEntry {
   peerDeviceId: string;
   peerName: string;
   direction: 'sent' | 'received' | 'local';
-  contentType: 'text' | 'url' | 'code';
+  contentType: 'text' | 'url' | 'code' | 'image';
   content: string;
   sha256: string;
   createdAt: number;

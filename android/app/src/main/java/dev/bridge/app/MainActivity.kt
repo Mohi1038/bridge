@@ -346,6 +346,37 @@ private fun BridgeAppScreen(
         dev.bridge.app.share.DirectShareManager.syncShortcuts(context, activeTrusted)
     }
 
+    val mediaPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_IMAGES
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+    DisposableEffect(settings.autoSyncScreenshots) {
+        val granted = ContextCompat.checkSelfPermission(context, mediaPermission) == PackageManager.PERMISSION_GRANTED
+        if (!settings.autoSyncScreenshots || !granted) {
+            onDispose { }
+        } else {
+            val obs = dev.bridge.app.sync.ScreenshotObserver(context) { uri, displayName ->
+                val onlineMap = discovery.peers.value.associateBy { it.deviceId }
+                val peers = repo.trustedDevices.value.filter { !it.revoked }
+                val peer = peers.firstOrNull { it.favorite && onlineMap[it.deviceId]?.online == true }
+                    ?: peers.firstOrNull { onlineMap[it.deviceId]?.online == true }
+                    ?: targetDevice
+                    ?: return@ScreenshotObserver
+                scope.launch(Dispatchers.IO) {
+                    runCatching { client.sendFiles(context.contentResolver, listOf(uri), peer) }
+                        .onSuccess {
+                            withContext(Dispatchers.Main) {
+                                snackbarHostState.showSnackbar("Auto-sent $displayName to ${peer.name}")
+                            }
+                        }
+                }
+            }
+            obs.start()
+            onDispose { obs.stop() }
+        }
+    }
+
     LaunchedEffect(pendingDirectTargetId, pendingSharedUris, pendingSharedText, activeTrusted) {
         val targetId = pendingDirectTargetId ?: return@LaunchedEffect
         val peer = activeTrusted.firstOrNull { it.deviceId == targetId } ?: return@LaunchedEffect
@@ -834,6 +865,28 @@ private fun BridgeAppScreen(
                         scope.launch(Dispatchers.IO) {
                             runCatching { client.pushClipboard(text, peer) }
                                 .onFailure { err -> withContext(Dispatchers.Main) { statusBanner = err.message ?: "Blocked" } }
+                        }
+                    },
+                    onPushCopiedImage = {
+                        val peer = targetDevice ?: return@ClipboardSection
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val clipUri = cm.primaryClip?.getItemAt(0)?.uri
+                        if (clipUri == null) {
+                            statusBanner = "No image found on clipboard."
+                        } else {
+                            scope.launch(Dispatchers.IO) {
+                                runCatching {
+                                    val mime = context.contentResolver.getType(clipUri).orEmpty().ifBlank { "image/png" }
+                                    val bytes = context.contentResolver.openInputStream(clipUri)?.use { it.readBytes() }
+                                        ?: error("Cannot read copied image")
+                                    val ext = if (mime.contains("jpeg") || mime.contains("jpg")) ".jpg" else ".png"
+                                    client.pushClipboardImage(peer, bytes, mime, "clipboard-${System.currentTimeMillis()}$ext")
+                                }.onSuccess {
+                                    withContext(Dispatchers.Main) { showToast("Image pushed to ${peer.name}") }
+                                }.onFailure { err ->
+                                    withContext(Dispatchers.Main) { statusBanner = err.message ?: "Image push failed" }
+                                }
+                            }
                         }
                     },
                     onCopy = { text ->
@@ -2131,8 +2184,17 @@ private fun ClipboardSection(
     items: List<ClipboardItem>,
     onTogglePause: () -> Unit,
     onPush: (String) -> Unit,
+    onPushCopiedImage: () -> Unit,
     onCopy: (String) -> Unit,
 ) {
+    val context = LocalContext.current
+    val hasCopiedImage = remember(items.size, clipboardEnabled) {
+        runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val uri = cm.primaryClip?.getItemAt(0)?.uri ?: return@runCatching false
+            context.contentResolver.getType(uri)?.startsWith("image/") == true
+        }.getOrDefault(false)
+    }
     var draft by remember { mutableStateOf("") }
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -2152,18 +2214,32 @@ private fun ClipboardSection(
             modifier = Modifier.fillMaxWidth(),
             minLines = 2,
         )
-        Button(
-            onClick = {
-                if (draft.isNotBlank()) {
-                    onPush(draft)
-                    draft = ""
-                }
-            },
-            enabled = target != null && draft.isNotBlank(),
-            colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background),
-            modifier = Modifier.align(Alignment.End),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Push Privately", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            if (hasCopiedImage) {
+                OutlinedButton(
+                    onClick = onPushCopiedImage,
+                    enabled = target != null,
+                    border = BorderStroke(1.dp, BridgeColors.Border),
+                ) {
+                    Text("Send Copied Image", fontSize = 12.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
+                }
+            }
+            Button(
+                onClick = {
+                    if (draft.isNotBlank()) {
+                        onPush(draft)
+                        draft = ""
+                    }
+                },
+                enabled = target != null && draft.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background),
+            ) {
+                Text("Push Privately", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+            }
         }
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2631,7 +2707,19 @@ private fun SettingsModal(
     var name by remember { mutableStateOf(settings.deviceName) }
     var autoAccept by remember { mutableStateOf(settings.autoAcceptTrusted) }
     var clipSync by remember { mutableStateOf(settings.clipboardSync) }
+    var autoSyncScreenshots by remember { mutableStateOf(settings.autoSyncScreenshots) }
     var conflictPolicy by remember { mutableStateOf(settings.conflictPolicy) }
+    val ctx = LocalContext.current
+    val mediaPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_IMAGES
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+    val mediaPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            autoSyncScreenshots = true
+        }
+    }
     var relayEnabled by remember { mutableStateOf(settings.remoteRelayEnabled) }
     var relayUrl by remember { mutableStateOf(settings.relayServerUrl) }
     var themeMode by remember { mutableStateOf(settings.themeMode) }
@@ -2822,9 +2910,24 @@ private fun SettingsModal(
                                         HorizontalDivider(color = BridgeColors.Border)
                                         SettingToggleRow(
                                             title = "Clipboard sync",
-                                            subtitle = "Opt-in · Share copied text with paired devices",
+                                            subtitle = "Opt-in · Share copied text & images with paired devices",
                                             checked = clipSync,
                                             onCheckedChange = { clipSync = it },
+                                        )
+                                        HorizontalDivider(color = BridgeColors.Border)
+                                        SettingToggleRow(
+                                            title = "Auto-sync screenshots",
+                                            subtitle = "Opt-in · Send new screenshots to your online device",
+                                            checked = autoSyncScreenshots,
+                                            onCheckedChange = { enable ->
+                                                if (!enable) {
+                                                    autoSyncScreenshots = false
+                                                } else if (ContextCompat.checkSelfPermission(ctx, mediaPerm) == PackageManager.PERMISSION_GRANTED) {
+                                                    autoSyncScreenshots = true
+                                                } else {
+                                                    mediaPermLauncher.launch(mediaPerm)
+                                                }
+                                            },
                                         )
                                         HorizontalDivider(color = BridgeColors.Border)
                                         SettingToggleRow(
@@ -3301,6 +3404,7 @@ private fun SettingsModal(
                                 deviceName = name.trim().ifBlank { settings.deviceName },
                                 autoAcceptTrusted = autoAccept,
                                 clipboardSync = clipSync,
+                                autoSyncScreenshots = autoSyncScreenshots,
                                 conflictPolicy = conflictPolicy,
                                 remoteRelayEnabled = relayEnabled,
                                 relayServerUrl = relayUrl.trim(),

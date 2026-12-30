@@ -297,6 +297,14 @@ export function SettingsDialog({
               />
             </label>
             <label className="flex cursor-pointer items-center justify-between gap-3">
+              <span>Auto-sync new screenshots to online paired device</span>
+              <input
+                type="checkbox"
+                checked={Boolean(form.autoSyncScreenshots)}
+                onChange={(e) => setForm({ ...form, autoSyncScreenshots: e.target.checked })}
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between gap-3">
               <span>Launch Bridge automatically at OS login</span>
               <input
                 type="checkbox"

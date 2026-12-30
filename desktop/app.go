@@ -18,9 +18,10 @@ import (
 
 // App exposes Bridge Core Engine capabilities to the Wails React frontend.
 type App struct {
-	ctx         context.Context
-	engine      *bridge.Engine
-	clipWatcher *ClipboardWatcher
+	ctx               context.Context
+	engine            *bridge.Engine
+	clipWatcher       *ClipboardWatcher
+	screenshotWatcher *ScreenshotWatcher
 }
 
 // NewApp creates a new App instance.
@@ -49,9 +50,14 @@ func (a *App) startup(ctx context.Context) {
 	}
 	a.clipWatcher = NewClipboardWatcher(a.engine)
 	a.clipWatcher.Start(ctx)
+	a.screenshotWatcher = NewScreenshotWatcher(a.engine)
+	a.screenshotWatcher.Start(ctx)
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	if a.screenshotWatcher != nil {
+		a.screenshotWatcher.Stop()
+	}
 	if a.clipWatcher != nil {
 		a.clipWatcher.Stop()
 	}

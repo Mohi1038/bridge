@@ -44,6 +44,7 @@ type Settings struct {
 	ConflictPolicy      ConflictPolicy `json:"conflictPolicy"`
 	AutoAcceptTrusted   bool           `json:"autoAcceptTrusted"`
 	ClipboardSync       bool           `json:"clipboardSync"`
+	AutoSyncScreenshots bool           `json:"autoSyncScreenshots"`
 	QuietMode             bool           `json:"quietMode"`
 	LaunchAtStartup       bool           `json:"launchAtStartup"`
 	ExcludedClipboardApps []string       `json:"excludedClipboardApps"`
