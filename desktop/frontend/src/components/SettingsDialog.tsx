@@ -305,6 +305,22 @@ export function SettingsDialog({
               />
             </label>
             <label className="flex cursor-pointer items-center justify-between gap-3">
+              <span>Mirror Android notifications to this computer</span>
+              <input
+                type="checkbox"
+                checked={Boolean(form.notificationMirrorEnabled)}
+                onChange={(e) => setForm({ ...form, notificationMirrorEnabled: e.target.checked })}
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between gap-3">
+              <span>Auto-copy detected 2FA / OTP codes to clipboard</span>
+              <input
+                type="checkbox"
+                checked={Boolean(form.autoCopyOtp)}
+                onChange={(e) => setForm({ ...form, autoCopyOtp: e.target.checked })}
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between gap-3">
               <span>Launch Bridge automatically at OS login</span>
               <input
                 type="checkbox"

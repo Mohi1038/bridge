@@ -61,6 +61,20 @@ type ClipboardPushPayload struct {
 	SentAt         int64  `json:"sentAt"`
 }
 
+// MirroredNotification captures an incoming Android notification mirrored over mTLS.
+type MirroredNotification struct {
+	ID         string `json:"id"`
+	DeviceID   string `json:"deviceId"`
+	PeerName   string `json:"peerName"`
+	AppPackage string `json:"appPackage"`
+	AppName    string `json:"appName"`
+	Title      string `json:"title"`
+	Body       string `json:"body"`
+	OTPCode    string `json:"otpCode,omitempty"`
+	PostedAt   int64  `json:"postedAt"`
+	ReceivedAt int64  `json:"receivedAt"`
+}
+
 // Node hosts the TLS 1.3 HTTPS/WebSocket server and manages outbound chunked transfers.
 type Node struct {
 	mu           sync.RWMutex
@@ -87,6 +101,7 @@ type Node struct {
 	relayConns      chan net.Conn
 	relayStop       chan struct{}
 	batteryProvider func() (level int, charging bool, ok bool)
+	mirroredNotifs  []MirroredNotification
 }
 
 // NewNode constructs a Bridge protocol server/client node.
@@ -186,6 +201,7 @@ func (n *Node) Start(listenAddr string) error {
 	mux.HandleFunc("GET /v1/browse/roots", n.requireTrustedPeer(n.handleBrowseRoots))
 	mux.HandleFunc("GET /v1/browse/{folderId}/list", n.requireTrustedPeer(n.handleBrowseList))
 	mux.HandleFunc("GET /v1/browse/{folderId}/pull", n.requireTrustedPeer(n.handleBrowsePull))
+	mux.HandleFunc("POST /v1/notifications", n.requireTrustedPeer(n.handleNotificationMirror))
 	mux.HandleFunc("POST /v1/ping", n.requireTrustedPeer(n.handlePing))
 	mux.HandleFunc("GET /v1/ws", n.requireTrustedPeer(n.handleWebSocket))
 
@@ -469,6 +485,102 @@ func (n *Node) handlePing(w http.ResponseWriter, r *http.Request, peer storage.T
 		"deviceId": n.identity.DeviceID,
 		"name":     cfg.DeviceName,
 	})
+}
+
+var otpDigitsOnlyRe = `0123456789`
+
+func isValidOTP(code string) bool {
+	if len(code) < 4 || len(code) > 8 {
+		return false
+	}
+	for i := 0; i < len(code); i++ {
+		if !strings.ContainsRune(otpDigitsOnlyRe, rune(code[i])) {
+			return false
+		}
+	}
+	return true
+}
+
+func (n *Node) handleNotificationMirror(w http.ResponseWriter, r *http.Request, peer storage.TrustedDevice) {
+	cfg := n.getSettings()
+	if !cfg.NotificationMirrorEnabled {
+		writeJSONError(w, http.StatusForbidden, "notification mirroring is disabled on this device")
+		return
+	}
+	var payload struct {
+		AppPackage string `json:"appPackage"`
+		AppName    string `json:"appName"`
+		Title      string `json:"title"`
+		Body       string `json:"body"`
+		OTPCode    string `json:"otpCode"`
+		PostedAt   int64  `json:"postedAt"`
+	}
+	if err := decodeJSONLimited(r.Body, &payload); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	title := strings.TrimSpace(payload.Title)
+	body := strings.TrimSpace(payload.Body)
+	if title == "" && body == "" {
+		writeJSONError(w, http.StatusBadRequest, "empty notification")
+		return
+	}
+	otp := strings.TrimSpace(payload.OTPCode)
+	if !isValidOTP(otp) {
+		otp = intel.ExtractOTP(title, body)
+	}
+	appName := strings.TrimSpace(payload.AppName)
+	if appName == "" {
+		appName = payload.AppPackage
+	}
+	if appName == "" {
+		appName = "Phone"
+	}
+	postedAt := payload.PostedAt
+	if postedAt <= 0 {
+		postedAt = time.Now().UnixMilli()
+	}
+	notif := MirroredNotification{
+		ID:         uuid.NewString(),
+		DeviceID:   peer.DeviceID,
+		PeerName:   peer.Name,
+		AppPackage: strings.TrimSpace(payload.AppPackage),
+		AppName:    appName,
+		Title:      title,
+		Body:       body,
+		OTPCode:    otp,
+		PostedAt:   postedAt,
+		ReceivedAt: time.Now().UnixMilli(),
+	}
+	n.mu.Lock()
+	n.mirroredNotifs = append([]MirroredNotification{notif}, n.mirroredNotifs...)
+	if len(n.mirroredNotifs) > 50 {
+		n.mirroredNotifs = n.mirroredNotifs[:50]
+	}
+	n.mu.Unlock()
+	n.emit(Event{Type: "notification:received", Payload: notif})
+	writeJSON(w, http.StatusOK, notif)
+}
+
+// ListMirroredNotifications returns the most recent mirrored notifications (newest first).
+func (n *Node) ListMirroredNotifications() []MirroredNotification {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	out := make([]MirroredNotification, len(n.mirroredNotifs))
+	copy(out, n.mirroredNotifs)
+	return out
+}
+
+// DismissMirroredNotification removes a single mirrored notification by ID.
+func (n *Node) DismissMirroredNotification(id string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for i, it := range n.mirroredNotifs {
+		if it.ID == id {
+			n.mirroredNotifs = append(n.mirroredNotifs[:i], n.mirroredNotifs[i+1:]...)
+			return
+		}
+	}
 }
 
 // PingPeer sends an authenticated ping/ring alert to a trusted peer over mTLS.

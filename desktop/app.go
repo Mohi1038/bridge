@@ -744,6 +744,30 @@ func (a *App) PingDevice(deviceID, reason string) error {
 	return eng.PingDevice(ctx, deviceID, reason)
 }
 
+func (a *App) ListMirroredNotifications() ([]bridge.MirroredNotification, error) {
+	eng, err := a.requireEngine()
+	if err != nil {
+		return nil, err
+	}
+	return eng.ListMirroredNotifications(), nil
+}
+
+func (a *App) DismissMirroredNotification(id string) error {
+	eng, err := a.requireEngine()
+	if err != nil {
+		return err
+	}
+	eng.DismissMirroredNotification(id)
+	return nil
+}
+
+func (a *App) CopyTextToClipboard(text string) error {
+	if a.clipWatcher != nil {
+		return a.clipWatcher.WriteLocalWithoutBroadcast(text)
+	}
+	return writeOSClipboard(text)
+}
+
 func (a *App) defaultTargetDevice() (bridge.TrustedDevice, bool) {
 	if a.engine == nil {
 		return bridge.TrustedDevice{}, false

@@ -2708,6 +2708,8 @@ private fun SettingsModal(
     var autoAccept by remember { mutableStateOf(settings.autoAcceptTrusted) }
     var clipSync by remember { mutableStateOf(settings.clipboardSync) }
     var autoSyncScreenshots by remember { mutableStateOf(settings.autoSyncScreenshots) }
+    var notificationMirror by remember { mutableStateOf(settings.notificationMirrorEnabled) }
+    var mirrorOnlyOtp by remember { mutableStateOf(settings.mirrorOnlyOtp) }
     var conflictPolicy by remember { mutableStateOf(settings.conflictPolicy) }
     val ctx = LocalContext.current
     val mediaPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -2929,6 +2931,32 @@ private fun SettingsModal(
                                                 }
                                             },
                                         )
+                                        HorizontalDivider(color = BridgeColors.Border)
+                                        SettingToggleRow(
+                                            title = "Mirror notifications to desktop",
+                                            subtitle = "Opt-in · Stream alerts & 2FA OTP codes over mTLS",
+                                            checked = notificationMirror,
+                                            onCheckedChange = { enable -> notificationMirror = enable },
+                                        )
+                                        if (notificationMirror) {
+                                            if (!dev.bridge.app.sync.BridgeNotificationListener.isNotificationAccessEnabled(ctx)) {
+                                                OutlinedButton(
+                                                    onClick = { dev.bridge.app.sync.BridgeNotificationListener.openNotificationAccessSettings(ctx) },
+                                                    border = BorderStroke(1.dp, BridgeColors.Warning),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                                                ) {
+                                                    Text("Grant Notification Access", fontSize = 12.sp, color = BridgeColors.Warning, maxLines = 1, softWrap = false)
+                                                }
+                                            }
+                                            SettingToggleRow(
+                                                title = "Only mirror 2FA / OTP codes",
+                                                subtitle = "Skip regular chats & alerts for privacy",
+                                                checked = mirrorOnlyOtp,
+                                                onCheckedChange = { mirrorOnlyOtp = it },
+                                            )
+                                        }
                                         HorizontalDivider(color = BridgeColors.Border)
                                         SettingToggleRow(
                                             title = "Remote Relay",
@@ -3405,6 +3433,8 @@ private fun SettingsModal(
                                 autoAcceptTrusted = autoAccept,
                                 clipboardSync = clipSync,
                                 autoSyncScreenshots = autoSyncScreenshots,
+                                notificationMirrorEnabled = notificationMirror,
+                                mirrorOnlyOtp = mirrorOnlyOtp,
                                 conflictPolicy = conflictPolicy,
                                 remoteRelayEnabled = relayEnabled,
                                 relayServerUrl = relayUrl.trim(),

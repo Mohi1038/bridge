@@ -57,6 +57,7 @@ import type {
   InboxItem,
   InboxViewMode,
   LocalIdentityInfo,
+  MirroredNotification,
   PendingSession,
   RelayStatus,
   SearchResult,
@@ -75,6 +76,8 @@ const DEFAULT_SETTINGS: Settings = {
   autoAcceptTrusted: false,
   clipboardSync: false,
   autoSyncScreenshots: false,
+  notificationMirrorEnabled: false,
+  autoCopyOtp: false,
   quietMode: false,
   launchAtStartup: false,
   excludedClipboardApps: ['1Password', 'Bitwarden', 'Keychain Access', 'KeePassXC'],
@@ -136,6 +139,8 @@ export function App() {
   const [automationRules, setAutomationRules] = useState<AutomationRule[]>([]);
   const [automationRuns, setAutomationRuns] = useState<AutomationRun[]>([]);
   const [relayStatus, setRelayStatus] = useState<RelayStatus | null>(null);
+  const [mirroredNotifs, setMirroredNotifs] = useState<MirroredNotification[]>([]);
+  const [activeOtp, setActiveOtp] = useState<MirroredNotification | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
 
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
@@ -247,7 +252,7 @@ export function App() {
   const refreshAll = useCallback(async () => {
     if (!isWailsRuntime()) return;
     try {
-      const [id, cfg, trusted, peers, pending, trs, clipHist, paused, filteredInbox, homeInbox, hList, rulesList, runsList, relStat] = await Promise.all([
+      const [id, cfg, trusted, peers, pending, trs, clipHist, paused, filteredInbox, homeInbox, hList, rulesList, runsList, relStat, notifList] = await Promise.all([
         bridgeApi.getIdentity(),
         bridgeApi.getSettings(),
         bridgeApi.listTrustedDevices(false),
@@ -268,6 +273,7 @@ export function App() {
         bridgeApi.listAutomationRules(),
         bridgeApi.listAutomationRuns(50),
         bridgeApi.getRelayStatus(),
+        bridgeApi.listMirroredNotifications(),
       ]);
       setIdentity(id);
       setSettings(cfg);
@@ -283,6 +289,7 @@ export function App() {
       setAutomationRules(rulesList ?? []);
       setAutomationRuns(runsList ?? []);
       setRelayStatus(relStat);
+      setMirroredNotifs(notifList ?? []);
 
       if (!selectedDeviceId && trusted && trusted.length > 0) {
         setSelectedDeviceId(trusted[0].deviceId);
@@ -388,6 +395,15 @@ export function App() {
       rt.EventsOn('device:ping', (data) => {
         const peerName = (data as { peerName?: string })?.peerName || 'Paired device';
         notify(`Ping received from ${peerName}`, 'info');
+      }),
+      rt.EventsOn('notification:received', (data) => {
+        const notif = data as MirroredNotification;
+        if (!notif?.id) return;
+        setMirroredNotifs((prev) => [notif, ...prev.filter((n) => n.id !== notif.id)].slice(0, 50));
+        if (notif.otpCode) {
+          setActiveOtp(notif);
+          notify(`2FA code ${notif.otpCode} from ${notif.appName}`, 'success');
+        }
       }),
     ];
 
@@ -685,6 +701,29 @@ export function App() {
     } finally {
       setCleaningDuplicates(false);
     }
+  };
+
+  useEffect(() => {
+    if (!activeOtp) return;
+    const t = setTimeout(() => setActiveOtp(null), 90_000);
+    return () => clearTimeout(t);
+  }, [activeOtp]);
+
+  const handleDismissNotif = async (id: string) => {
+    setMirroredNotifs((prev) => prev.filter((n) => n.id !== id));
+    if (activeOtp?.id === id) setActiveOtp(null);
+    if (isWailsRuntime()) {
+      await bridgeApi.dismissMirroredNotification(id).catch(() => {});
+    }
+  };
+
+  const handleCopyOtp = async (code: string) => {
+    if (isWailsRuntime()) {
+      await bridgeApi.copyTextToClipboard(code).catch(() => navigator.clipboard.writeText(code));
+    } else {
+      await navigator.clipboard.writeText(code);
+    }
+    notify(`Copied OTP ${code}.`, 'success');
   };
 
   const activeHandoffsCount = useMemo(
@@ -1041,6 +1080,46 @@ export function App() {
             </button>
           </div>
         </header>
+
+        {activeOtp && activeOtp.otpCode && (
+          <div
+            role="status"
+            className="mx-6 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--accent-success)]/60 bg-[var(--bg-surface)] px-4 py-3 text-xs"
+          >
+            <div className="flex flex-wrap items-center gap-2.5">
+              <ShieldCheck className="h-4 w-4 text-[var(--accent-success)]" aria-hidden="true" />
+              <span className="font-medium text-[var(--text-primary)]">
+                {activeOtp.appName} · {activeOtp.peerName}
+              </span>
+              <span className="mono tabular-nums rounded border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-sm font-semibold tracking-widest text-[var(--text-primary)]">
+                {activeOtp.otpCode}
+              </span>
+              {settings.autoCopyOtp && (
+                <span className="rounded bg-[var(--accent-success)]/15 px-2 py-0.5 text-[10px] font-medium text-[var(--accent-success)]">
+                  Auto-copied
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyOtp(activeOtp.otpCode ?? '')}
+                className="flex items-center gap-1 rounded bg-[var(--text-primary)] px-3 py-1 text-xs font-semibold text-[var(--bg-canvas)] hover:opacity-90"
+              >
+                <Copy className="h-3 w-3" aria-hidden="true" />
+                <span>Copy Code</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveOtp(null)}
+                aria-label="Dismiss OTP banner"
+                className="rounded p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {bannerError && (
           <div
@@ -1400,6 +1479,65 @@ export function App() {
                           {item.kind} · {item.sourceDeviceName || 'Local'} · {formatRelativeTime(item.updatedAt)}
                         </div>
                       </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* Phone Notifications Preview */}
+              {mirroredNotifs.length > 0 && (
+                <section aria-label="Phone notifications" className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-xs font-medium uppercase tracking-wider text-[var(--text-secondary)]">
+                      Phone Notifications
+                    </h2>
+                    <span className="text-[11px] text-[var(--text-secondary)]">
+                      {mirroredNotifs.length} mirrored
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {mirroredNotifs.slice(0, 4).map((n) => (
+                      <div
+                        key={n.id}
+                        className="flex items-start justify-between gap-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-medium text-[var(--text-primary)]">{n.appName}</span>
+                            <span className="text-[11px] text-[var(--text-secondary)]">
+                              {n.peerName} · {formatRelativeTime(n.receivedAt)}
+                            </span>
+                            {n.otpCode && (
+                              <span className="mono rounded border border-[var(--accent-success)]/50 bg-[var(--accent-success)]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-success)]">
+                                OTP {n.otpCode}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 truncate text-[var(--text-primary)]">{n.title}</div>
+                          {n.body && (
+                            <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)]">{n.body}</div>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {n.otpCode && (
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyOtp(n.otpCode ?? '')}
+                              className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                            >
+                              Copy OTP
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            aria-label="Dismiss notification"
+                            onClick={() => void handleDismissNotif(n.id)}
+                            className="rounded p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          >
+                            <X className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
                     ))}
                   </div>
                 </section>

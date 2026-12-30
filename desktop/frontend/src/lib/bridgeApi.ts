@@ -13,6 +13,7 @@ import type {
   InboxFilter,
   InboxItem,
   LocalIdentityInfo,
+  MirroredNotification,
   PairResponse,
   PendingSession,
   QRResult,
@@ -136,4 +137,7 @@ export const bridgeApi = {
   openSafeURL: (rawUrl: string) => invoke<void>('OpenSafeURL', rawUrl),
   openTransferLocation: (targetPath: string) => invoke<void>('OpenTransferLocation', targetPath),
   pingDevice: (deviceId: string, reason = 'ring') => invoke<void>('PingDevice', deviceId, reason),
+  listMirroredNotifications: () => invoke<MirroredNotification[]>('ListMirroredNotifications'),
+  dismissMirroredNotification: (id: string) => invoke<void>('DismissMirroredNotification', id),
+  copyTextToClipboard: (text: string) => invoke<void>('CopyTextToClipboard', text),
 };

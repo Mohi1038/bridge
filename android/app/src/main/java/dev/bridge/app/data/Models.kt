@@ -75,6 +75,8 @@ data class AppSettings(
     val autoAcceptTrusted: Boolean = false,
     val clipboardSync: Boolean = false,
     val autoSyncScreenshots: Boolean = false,
+    val notificationMirrorEnabled: Boolean = false,
+    val mirrorOnlyOtp: Boolean = false,
     val quietMode: Boolean = false,
     val remoteRelayEnabled: Boolean = false,
     val relayServerUrl: String = "",

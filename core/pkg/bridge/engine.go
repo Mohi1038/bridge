@@ -611,6 +611,24 @@ func (e *Engine) SetBatteryProvider(fn func() (level int, charging bool, ok bool
 	}
 }
 
+// MirroredNotification is re-exported for desktop/CLI consumers.
+type MirroredNotification = server.MirroredNotification
+
+// ListMirroredNotifications returns recent mirrored Android notifications (newest first).
+func (e *Engine) ListMirroredNotifications() []MirroredNotification {
+	if e.node == nil {
+		return nil
+	}
+	return e.node.ListMirroredNotifications()
+}
+
+// DismissMirroredNotification removes a mirrored notification by ID.
+func (e *Engine) DismissMirroredNotification(id string) {
+	if e.node != nil {
+		e.node.DismissMirroredNotification(id)
+	}
+}
+
 // PingDevice sends a ring/ping alert to a paired trusted device over mTLS.
 func (e *Engine) PingDevice(ctx context.Context, deviceID, reason string) error {
 	peer, addr, err := e.resolveTrustedPeerAddr(deviceID)

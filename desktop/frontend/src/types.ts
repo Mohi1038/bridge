@@ -29,6 +29,8 @@ export interface Settings {
   autoAcceptTrusted: boolean;
   clipboardSync: boolean;
   autoSyncScreenshots?: boolean;
+  notificationMirrorEnabled?: boolean;
+  autoCopyOtp?: boolean;
   quietMode: boolean;
   launchAtStartup: boolean;
   excludedClipboardApps: string[];
@@ -285,6 +287,19 @@ export interface AutomationRun {
   summary: string;
   errorMsg?: string;
   createdAt: number;
+}
+
+export interface MirroredNotification {
+  id: string;
+  deviceId: string;
+  peerName: string;
+  appPackage: string;
+  appName: string;
+  title: string;
+  body: string;
+  otpCode?: string;
+  postedAt: number;
+  receivedAt: number;
 }
 
 export interface RelayStatus {

@@ -126,6 +126,33 @@ class BridgeClient(
         }
     }
 
+    fun pushNotification(
+        peer: TrustedDevice,
+        appPackage: String,
+        appName: String,
+        title: String,
+        body: String,
+        otpCode: String,
+        postedAt: Long,
+    ) {
+        val client = tlsClient(peer.deviceId, null)
+        val payload = JSONObject().apply {
+            put("appPackage", appPackage)
+            put("appName", appName)
+            put("title", title)
+            put("body", body)
+            if (otpCode.isNotBlank()) put("otpCode", otpCode)
+            put("postedAt", postedAt)
+        }
+        val req = Request.Builder()
+            .url("${peerBaseUrl(peer)}/v1/notifications")
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) error("Notification mirror rejected (${r.code})")
+        }
+    }
+
     private fun tlsClient(
         expectedDeviceId: String?,
         expectedCertSha256: String?,

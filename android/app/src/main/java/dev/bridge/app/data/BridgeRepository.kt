@@ -88,6 +88,8 @@ class BridgeRepository(private val context: Context) {
                 put("autoAcceptTrusted", next.autoAcceptTrusted)
                 put("clipboardSync", next.clipboardSync)
                 put("autoSyncScreenshots", next.autoSyncScreenshots)
+                put("notificationMirrorEnabled", next.notificationMirrorEnabled)
+                put("mirrorOnlyOtp", next.mirrorOnlyOtp)
                 put("quietMode", next.quietMode)
                 put("remoteRelayEnabled", next.remoteRelayEnabled)
                 put("relayServerUrl", next.relayServerUrl)
@@ -644,6 +646,8 @@ class BridgeRepository(private val context: Context) {
                 autoAcceptTrusted = o.optBoolean("autoAcceptTrusted", false),
                 clipboardSync = o.optBoolean("clipboardSync", false),
                 autoSyncScreenshots = o.optBoolean("autoSyncScreenshots", false),
+                notificationMirrorEnabled = o.optBoolean("notificationMirrorEnabled", false),
+                mirrorOnlyOtp = o.optBoolean("mirrorOnlyOtp", false),
                 quietMode = o.optBoolean("quietMode", false),
                 remoteRelayEnabled = o.optBoolean("remoteRelayEnabled", false),
                 relayServerUrl = o.optString("relayServerUrl", ""),

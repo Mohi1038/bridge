@@ -88,6 +88,18 @@ func (w *ClipboardWatcher) Stop() {
 	}
 }
 
+// WriteLocalWithoutBroadcast writes text (such as an auto-copied OTP) to the local OS clipboard
+// while updating the echo-loop hash so it is never broadcast back to paired peers.
+func (w *ClipboardWatcher) WriteLocalWithoutBroadcast(text string) error {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	w.mu.Lock()
+	w.lastHash = hashString(text)
+	w.mu.Unlock()
+	return writeOSClipboard(text)
+}
+
 func (w *ClipboardWatcher) loop(ctx context.Context) {
 	ticker := time.NewTicker(800 * time.Millisecond)
 	defer ticker.Stop()
