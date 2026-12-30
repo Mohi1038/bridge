@@ -852,9 +852,19 @@ private fun BridgeAppScreen(
             settings = settings,
             prefillAddr = pairPrefillAddr,
             onDismiss = { showPairDialog = false },
-            onPaired = { dev, sas ->
-                selectedDeviceId = dev.deviceId
+            onPaired = { dev, _, autoAccept ->
+                val finalDev = if (autoAccept && !dev.autoAccept) {
+                    dev.copy(autoAccept = true).also { repo.upsertTrustedDevice(it) }
+                } else {
+                    dev
+                }
+                selectedDeviceId = finalDev.deviceId
                 statusBanner = ""
+                if (autoAccept) {
+                    showToast("Paired with ${finalDev.name} (auto-accept on)")
+                } else {
+                    showToast("Paired with ${finalDev.name}")
+                }
             },
         )
     }
@@ -897,7 +907,14 @@ private fun BridgeAppScreen(
     if (incomingApproval != null) {
         IncomingApprovalModal(
             transfer = incomingApproval,
-            onRespond = { accept, chosenPolicy ->
+            onRespond = { accept, chosenPolicy, alwaysAccept ->
+                if (accept && alwaysAccept) {
+                    val dev = trustedDevices.firstOrNull { it.deviceId == incomingApproval.peerDeviceId }
+                    if (dev != null && !dev.autoAccept) {
+                        repo.upsertTrustedDevice(dev.copy(autoAccept = true))
+                        showToast("Auto-accept enabled for ${dev.name}")
+                    }
+                }
                 val updated = incomingApproval.copy(
                     status = if (accept) "in_progress" else "rejected",
                     conflictPolicy = chosenPolicy,
@@ -2199,7 +2216,7 @@ private fun PairDeviceModal(
     settings: AppSettings,
     prefillAddr: String,
     onDismiss: () -> Unit,
-    onPaired: (TrustedDevice, String) -> Unit,
+    onPaired: (TrustedDevice, String, Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2207,6 +2224,7 @@ private fun PairDeviceModal(
     var uriInput by remember { mutableStateOf("") }
     var addrInput by remember { mutableStateOf(prefillAddr) }
     var pinInput by remember { mutableStateOf("") }
+    var autoAcceptNewPeer by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf("") }
     var pairedInfo by remember { mutableStateOf<Pair<TrustedDevice, String>?>(null) }
     var pendingManualPair by remember { mutableStateOf<Pair<TrustedDevice, String>?>(null) }
@@ -2264,7 +2282,7 @@ private fun PairDeviceModal(
                                 client.confirmManualPair(pending.first)
                                 pairedInfo = pending
                                 pendingManualPair = null
-                                onPaired(pending.first, pending.second)
+                                onPaired(pending.first, pending.second, autoAcceptNewPeer)
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background),
                             modifier = Modifier.weight(1f),
@@ -2287,6 +2305,20 @@ private fun PairDeviceModal(
                         }
                     }
 
+                    Surface(
+                        color = BridgeColors.Background,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, BridgeColors.Border),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        SettingToggleRow(
+                            title = "Auto-accept transfers from this device",
+                            subtitle = "Skip per-file approval prompts after pairing",
+                            checked = autoAcceptNewPeer,
+                            onCheckedChange = { autoAcceptNewPeer = it },
+                        )
+                    }
+
                     when (mode) {
                         0 -> {
                             if (hasCameraPerm) {
@@ -2298,7 +2330,7 @@ private fun PairDeviceModal(
                                                 .onSuccess { res ->
                                                     withContext(Dispatchers.Main) {
                                                         pairedInfo = res
-                                                        onPaired(res.first, res.second)
+                                                        onPaired(res.first, res.second, autoAcceptNewPeer)
                                                         busy = false
                                                     }
                                                 }
@@ -2330,7 +2362,7 @@ private fun PairDeviceModal(
                                             .onSuccess { res ->
                                                 withContext(Dispatchers.Main) {
                                                     pairedInfo = res
-                                                    onPaired(res.first, res.second)
+                                                    onPaired(res.first, res.second, autoAcceptNewPeer)
                                                     busy = false
                                                 }
                                             }
@@ -2384,7 +2416,7 @@ private fun PairDeviceModal(
                                                     val pair = outcome.device to outcome.sas
                                                     if (outcome.autoApproved) {
                                                         pairedInfo = pair
-                                                        onPaired(outcome.device, outcome.sas)
+                                                        onPaired(outcome.device, outcome.sas, autoAcceptNewPeer)
                                                     } else {
                                                         pendingManualPair = pair
                                                     }
@@ -3209,17 +3241,18 @@ private fun SettingsModal(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun IncomingApprovalModal(transfer: TransferRecord, onRespond: (Boolean, String) -> Unit) {
+private fun IncomingApprovalModal(transfer: TransferRecord, onRespond: (Boolean, String, Boolean) -> Unit) {
     var chosenPolicy by remember(transfer.id) { mutableStateOf(transfer.conflictPolicy.ifBlank { "rename" }) }
+    var alwaysAccept by remember(transfer.id) { mutableStateOf(false) }
     val policies = listOf("rename", "skip", "replace", "keep_both")
     BridgeModalDialog(
         title = "Incoming from ${transfer.peerName}",
         subtitle = "${transfer.totalFiles} item(s) · ${formatBytes(transfer.totalBytes)}",
-        onDismiss = { onRespond(false, chosenPolicy) },
+        onDismiss = { onRespond(false, chosenPolicy, false) },
         footer = {
-            TextButton(onClick = { onRespond(false, chosenPolicy) }) { Text("Reject", color = BridgeColors.Danger) }
+            TextButton(onClick = { onRespond(false, chosenPolicy, false) }) { Text("Reject", color = BridgeColors.Danger) }
             Button(
-                onClick = { onRespond(true, chosenPolicy) },
+                onClick = { onRespond(true, chosenPolicy, alwaysAccept) },
                 shape = RoundedCornerShape(8.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background),
             ) {
@@ -3251,6 +3284,19 @@ private fun IncomingApprovalModal(transfer: TransferRecord, onRespond: (Boolean,
                         )
                     }
                 }
+            }
+            Surface(
+                color = BridgeColors.Background,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, BridgeColors.Border),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                SettingToggleRow(
+                    title = "Always auto-accept from ${transfer.peerName}",
+                    subtitle = "Skip approval prompts for future files from this device",
+                    checked = alwaysAccept,
+                    onCheckedChange = { alwaysAccept = it },
+                )
             }
         }
     }

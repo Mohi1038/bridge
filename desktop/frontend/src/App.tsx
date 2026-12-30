@@ -533,7 +533,20 @@ export function App() {
     }
   };
 
-  const handleRespondApproval = async (transferId: string, accept: boolean, policy: ConflictPolicy) => {
+  const handleRespondApproval = async (
+    transferId: string,
+    accept: boolean,
+    policy: ConflictPolicy,
+    alwaysAccept = false,
+  ) => {
+    const peerId = approvalTransfer?.peerDeviceId;
+    if (accept && alwaysAccept && peerId) {
+      const dev = trustedDevices.find((d) => d.deviceId === peerId);
+      if (dev && !dev.autoAccept) {
+        await bridgeApi.updateTrustedDevice({ ...dev, autoAccept: true });
+        notify(`Auto-accept enabled for ${dev.name} — future transfers arrive automatically.`, 'success');
+      }
+    }
     await bridgeApi.respondIncomingTransfer(transferId, accept, policy);
     setApprovalTransfer(null);
     void refreshAll();
@@ -1815,7 +1828,7 @@ export function App() {
                           </span>
                         </div>
                       </div>
-                      <div className="flex gap-2">
+                      <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
                           onClick={() => void bridgeApi.rejectPendingPairing(sess.sessionId).then(refreshAll)}
@@ -1826,9 +1839,24 @@ export function App() {
                         <button
                           type="button"
                           onClick={() => void bridgeApi.confirmPendingPairing(sess.sessionId).then(refreshAll)}
+                          className="rounded border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
+                        >
+                          Confirm (Ask Each Time)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void bridgeApi.confirmPendingPairing(sess.sessionId).then(async (dev) => {
+                              if (dev && !dev.autoAccept) {
+                                await bridgeApi.updateTrustedDevice({ ...dev, autoAccept: true });
+                              }
+                              notify(`Paired with ${dev?.name ?? sess.peer.name} (auto-accept on).`, 'success');
+                              return refreshAll();
+                            })
+                          }
                           className="rounded bg-[var(--text-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--bg-canvas)]"
                         >
-                          Confirm &amp; Trust
+                          Confirm &amp; Auto-Accept
                         </button>
                       </div>
                     </div>
