@@ -98,6 +98,16 @@ function readStoredTheme(): ThemeMode {
   return 'system';
 }
 
+function readInboxLastSeenAt(): number {
+  try {
+    const raw = localStorage.getItem('bridge-inbox-last-seen-at');
+    const parsed = raw ? Number(raw) : 0;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export function App() {
   const [section, setSection] = useState<NavSection>('home');
   const [theme, setTheme] = useState<ThemeMode>(readStoredTheme);
@@ -111,7 +121,9 @@ export function App() {
   const [clipboardHistory, setClipboardHistory] = useState<ClipboardEntry[]>([]);
   const [clipboardPaused, setClipboardPaused] = useState(false);
   const [inboxItems, setInboxItems] = useState<InboxItem[]>([]);
-  const [recentInbox, setRecentInbox] = useState<InboxItem[]>([]);
+  const [allActiveInbox, setAllActiveInbox] = useState<InboxItem[]>([]);
+  const [inboxLastSeenAt, setInboxLastSeenAt] = useState<number>(readInboxLastSeenAt);
+  const recentInbox = useMemo(() => allActiveInbox.slice(0, 3), [allActiveInbox]);
   const [inboxView, setInboxView] = useState<InboxViewMode>('all');
   const [inboxKind, setInboxKind] = useState('all');
   const [inboxDevice, setInboxDevice] = useState('');
@@ -195,10 +207,10 @@ export function App() {
           query: inboxQuery,
           limit: 200,
         }),
-        bridgeApi.listInboxItems({ view: 'all', limit: 3 }),
+        bridgeApi.listInboxItems({ view: 'all', limit: 50 }),
       ]);
       setInboxItems(filtered ?? []);
-      setRecentInbox(homeRecent ?? []);
+      setAllActiveInbox(homeRecent ?? []);
     } catch {
       // Ignore transient refresh errors; primary sync reports banner errors.
     }
@@ -247,7 +259,7 @@ export function App() {
           query: inboxQuery,
           limit: 200,
         }),
-        bridgeApi.listInboxItems({ view: 'all', limit: 3 }),
+        bridgeApi.listInboxItems({ view: 'all', limit: 50 }),
         bridgeApi.listHandoffs('all', 100),
         bridgeApi.listAutomationRules(),
         bridgeApi.listAutomationRuns(50),
@@ -262,7 +274,7 @@ export function App() {
       setClipboardHistory(clipHist ?? []);
       setClipboardPaused(paused);
       setInboxItems(filteredInbox ?? []);
-      setRecentInbox(homeInbox ?? []);
+      setAllActiveInbox(homeInbox ?? []);
       setHandoffs(hList ?? []);
       setAutomationRules(rulesList ?? []);
       setAutomationRuns(runsList ?? []);
@@ -658,9 +670,28 @@ export function App() {
     [automationRuns],
   );
 
+  useEffect(() => {
+    if (section !== 'inbox') return;
+    const latest = Math.max(Date.now(), ...allActiveInbox.map((it) => it.createdAt || 0));
+    setInboxLastSeenAt((prev) => {
+      if (latest <= prev) return prev;
+      try {
+        localStorage.setItem('bridge-inbox-last-seen-at', String(latest));
+      } catch {
+        // Ignore storage access errors.
+      }
+      return latest;
+    });
+  }, [section, allActiveInbox]);
+
+  const unreadInboxCount = useMemo(() => {
+    if (section === 'inbox') return 0;
+    return allActiveInbox.filter((it) => (it.createdAt || 0) > inboxLastSeenAt).length;
+  }, [allActiveInbox, inboxLastSeenAt, section]);
+
   const navItems: { id: NavSection; label: string; icon: typeof Home; badge?: number }[] = [
     { id: 'home', label: 'Home', icon: Home },
-    { id: 'inbox', label: 'Inbox', icon: Inbox, badge: recentInbox.length },
+    { id: 'inbox', label: 'Inbox', icon: Inbox, badge: unreadInboxCount },
     { id: 'handoff', label: 'Handoff', icon: Share2, badge: activeHandoffsCount },
     { id: 'transfers', label: 'Transfers', icon: FileUp, badge: activeTransfers.length },
     { id: 'clipboard', label: 'Clipboard', icon: ClipboardIcon },
