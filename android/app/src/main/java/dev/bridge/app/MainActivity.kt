@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Notes
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.*
@@ -45,10 +46,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -302,6 +305,13 @@ private fun BridgeAppScreen(
     var showWebShareDialog by remember { mutableStateOf(false) }
     var showRemoteBrowseDialog by remember { mutableStateOf(false) }
     var probeTick by remember { mutableIntStateOf(0) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val showToast: (String) -> Unit = { msg ->
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+        }
+    }
 
     // Direct TLS-verified /v1/health presence fallback so paired desktops stay Online even when mDNS misses.
     LaunchedEffect(activeTrusted, probeTick) {
@@ -471,6 +481,23 @@ private fun BridgeAppScreen(
 
     Scaffold(
         containerColor = BridgeColors.Background,
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                Surface(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = BridgeColors.Elevated,
+                    border = BorderStroke(1.dp, BridgeColors.Border),
+                ) {
+                    Text(
+                        text = data.visuals.message,
+                        color = BridgeColors.TextPrimary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    )
+                }
+            }
+        },
         bottomBar = {
             NavigationBar(containerColor = BridgeColors.Surface, tonalElevation = 0.dp) {
                 tabs.forEachIndexed { idx, (label, icon) ->
@@ -646,7 +673,10 @@ private fun BridgeAppScreen(
                         }
                     },
                     onDismissShared = onClearPendingShare,
-                    onRefreshPeers = { probeTick += 1 },
+                    onRefreshPeers = {
+                        probeTick += 1
+                        showToast("Refreshing device status…")
+                    },
                     onPairDiscovered = { peer ->
                         pairPrefillAddr = "${peer.host}:${peer.port}"
                         showPairDialog = true
@@ -658,16 +688,33 @@ private fun BridgeAppScreen(
                     detectEntities = { it -> repo.detectLocalEntities(it.title, it.body, it.kind) },
                     onCreateNote = { title, body, tags ->
                         repo.createLocalInboxNote(title, body, tags, settings.deviceName)
+                        showToast("Note saved to Inbox")
                     },
-                    onTogglePin = { item -> repo.toggleInboxPin(item.id, !item.pinned) },
-                    onToggleArchive = { item -> repo.setInboxArchived(item.id, !item.archived) },
+                    onTogglePin = { item ->
+                        repo.toggleInboxPin(item.id, !item.pinned)
+                        showToast(if (!item.pinned) "Pinned" else "Unpinned")
+                    },
+                    onToggleArchive = { item ->
+                        repo.setInboxArchived(item.id, !item.archived)
+                        showToast(if (!item.archived) "Archived" else "Moved back to Inbox")
+                    },
                     onUpdateTags = { item, tags -> repo.updateInboxTags(item.id, tags) },
-                    onTrash = { item -> repo.trashInboxItem(item.id) },
-                    onRestore = { item -> repo.restoreInboxItem(item.id) },
-                    onEmptyTrash = { repo.emptyInboxTrash() },
+                    onTrash = { item ->
+                        repo.trashInboxItem(item.id)
+                        showToast("Moved to Trash")
+                    },
+                    onRestore = { item ->
+                        repo.restoreInboxItem(item.id)
+                        showToast("Restored to Inbox")
+                    },
+                    onEmptyTrash = {
+                        repo.emptyInboxTrash()
+                        showToast("Trash emptied")
+                    },
                     onCopy = { text ->
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         cm.setPrimaryClip(ClipData.newPlainText("Bridge", text))
+                        showToast("Copied to clipboard")
                     },
                     onOpenUrl = { url ->
                         val parsed = runCatching { Uri.parse(url.trim()) }.getOrNull()
@@ -678,6 +725,14 @@ private fun BridgeAppScreen(
                     onOpenLocalFile = { ref, nameHint ->
                         FileOpener.openLocalReference(context, ref, nameHint)
                             .onFailure { err -> statusBanner = err.message ?: "Unable to open file" }
+                    },
+                    onShareLocalFile = { ref, nameHint ->
+                        FileOpener.shareLocalReference(context, ref, nameHint)
+                            .onFailure { err -> statusBanner = err.message ?: "Unable to share file" }
+                    },
+                    onShareText = { text, title ->
+                        FileOpener.shareText(context, text, title)
+                            .onFailure { err -> statusBanner = err.message ?: "Unable to share text" }
                     },
                 )
                 2 -> TransfersSection(
@@ -834,6 +889,7 @@ private fun BridgeAppScreen(
             onSave = { next ->
                 repo.updateSettings(next)
                 relayManager.configure(next.remoteRelayEnabled, next.relayServerUrl)
+                showToast("Settings saved")
             },
         )
     }
@@ -1270,6 +1326,8 @@ private fun InboxSection(
     onCopy: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onOpenLocalFile: (String, String) -> Unit,
+    onShareLocalFile: (String, String) -> Unit,
+    onShareText: (String, String) -> Unit,
 ) {
     var viewMode by remember { mutableStateOf("all") }
     var query by remember { mutableStateOf("") }
@@ -1369,6 +1427,24 @@ private fun InboxSection(
                         }
                         add(fmt.format(Date(item.updatedAt)))
                     }
+                    val ctx = LocalContext.current
+                    val thumbnail by produceState<ImageBitmap?>(initialValue = null, item.localPath) {
+                        value = if (item.localPath.isNotBlank()) {
+                            withContext(Dispatchers.IO) {
+                                FileOpener.loadThumbnailBitmap(ctx, item.localPath, item.title)?.asImageBitmap()
+                            }
+                        } else {
+                            null
+                        }
+                    }
+                    val badgeIcon = when {
+                        item.title.endsWith(".pdf", ignoreCase = true) || item.relPath.endsWith(".pdf", ignoreCase = true) -> Icons.Outlined.PictureAsPdf
+                        item.kind == "image" -> Icons.Outlined.Image
+                        item.kind == "url" || isHttpUrl -> Icons.Outlined.Link
+                        item.kind == "clipboard" -> Icons.Outlined.ContentCopy
+                        item.localPath.isNotBlank() -> Icons.Outlined.Description
+                        else -> Icons.AutoMirrored.Outlined.Notes
+                    }
                     Surface(
                         onClick = { selectedItem = item },
                         color = BridgeColors.Surface,
@@ -1376,50 +1452,86 @@ private fun InboxSection(
                         border = BorderStroke(1.dp, BridgeColors.Border),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.Top,
                             ) {
-                                Text(
-                                    item.title,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = BridgeColors.TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
-                                )
-                                if (item.pinned) {
-                                    Text("PINNED", fontSize = 10.sp, fontWeight = FontWeight.Medium, color = BridgeColors.Warning)
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = BridgeColors.Elevated,
+                                    border = BorderStroke(1.dp, BridgeColors.Border),
+                                    modifier = Modifier.size(40.dp),
+                                ) {
+                                    val thumb = thumbnail
+                                    if (thumb != null) {
+                                        Image(
+                                            bitmap = thumb,
+                                            contentDescription = item.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                badgeIcon,
+                                                contentDescription = null,
+                                                tint = BridgeColors.TextSecondary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
                                 }
-                            }
-                            Text(
-                                metaParts.joinToString(" · "),
-                                fontSize = 11.sp,
-                                color = BridgeColors.TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (trimmedBody.isNotEmpty()) {
-                                Text(
-                                    trimmedBody,
-                                    fontSize = 12.sp,
-                                    color = BridgeColors.TextSecondary,
-                                    lineHeight = 16.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (item.tags.isNotEmpty()) {
-                                Text(
-                                    item.tags.joinToString(" ") { "#$it" },
-                                    fontSize = 10.sp,
-                                    color = BridgeColors.Success,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            item.title,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = BridgeColors.TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                        )
+                                        if (item.pinned) {
+                                            Text("PINNED", fontSize = 10.sp, fontWeight = FontWeight.Medium, color = BridgeColors.Warning)
+                                        }
+                                    }
+                                    Text(
+                                        metaParts.joinToString(" · "),
+                                        fontSize = 11.sp,
+                                        color = BridgeColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (trimmedBody.isNotEmpty()) {
+                                        Text(
+                                            trimmedBody,
+                                            fontSize = 12.sp,
+                                            color = BridgeColors.TextSecondary,
+                                            lineHeight = 16.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (item.tags.isNotEmpty()) {
+                                        Text(
+                                            item.tags.joinToString(" ") { "#$it" },
+                                            fontSize = 10.sp,
+                                            color = BridgeColors.Success,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                             }
                             if (item.localPath.isNotBlank() || trimmedBody.isNotEmpty()) {
                                 Row(
@@ -1428,6 +1540,17 @@ private fun InboxSection(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     if (item.localPath.isNotBlank()) {
+                                        OutlinedButton(
+                                            onClick = { onShareLocalFile(item.localPath, item.title) },
+                                            shape = RoundedCornerShape(6.dp),
+                                            border = BorderStroke(1.dp, BridgeColors.Border),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(32.dp),
+                                        ) {
+                                            Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(13.dp), tint = BridgeColors.TextPrimary)
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Share", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
+                                        }
                                         OutlinedButton(
                                             onClick = { onOpenLocalFile(item.localPath, item.title) },
                                             shape = RoundedCornerShape(6.dp),
@@ -1440,6 +1563,17 @@ private fun InboxSection(
                                             Text("Open", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
                                         }
                                     } else if (isHttpUrl) {
+                                        OutlinedButton(
+                                            onClick = { onShareText(trimmedBody, item.title) },
+                                            shape = RoundedCornerShape(6.dp),
+                                            border = BorderStroke(1.dp, BridgeColors.Border),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(32.dp),
+                                        ) {
+                                            Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(13.dp), tint = BridgeColors.TextPrimary)
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Share", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
+                                        }
                                         OutlinedButton(
                                             onClick = { onCopy(trimmedBody) },
                                             shape = RoundedCornerShape(6.dp),
@@ -1461,6 +1595,17 @@ private fun InboxSection(
                                             Text("Open", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
                                         }
                                     } else {
+                                        OutlinedButton(
+                                            onClick = { onShareText(item.body, item.title) },
+                                            shape = RoundedCornerShape(6.dp),
+                                            border = BorderStroke(1.dp, BridgeColors.Border),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(32.dp),
+                                        ) {
+                                            Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(13.dp), tint = BridgeColors.TextPrimary)
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Share", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
+                                        }
                                         OutlinedButton(
                                             onClick = { onCopy(item.body) },
                                             shape = RoundedCornerShape(6.dp),
@@ -1604,6 +1749,17 @@ private fun InboxSection(
                             shape = RoundedCornerShape(8.dp),
                             border = BorderStroke(1.dp, BridgeColors.Border),
                         ) { Text("Open File", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
+                        OutlinedButton(
+                            onClick = { onShareLocalFile(latest.localPath, latest.title) },
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, BridgeColors.Border),
+                        ) { Text("Share", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
+                    } else if (latest.body.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = { onShareText(latest.body, latest.title) },
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, BridgeColors.Border),
+                        ) { Text("Share", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
                     }
                     val trimmedLatestBody = latest.body.trim()
                     if (trimmedLatestBody.startsWith("http://") || trimmedLatestBody.startsWith("https://")) {

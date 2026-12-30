@@ -3,6 +3,8 @@ package dev.bridge.app.ui
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
@@ -10,11 +12,77 @@ import androidx.core.content.FileProvider
 import java.io.File
 
 /**
- * Safely opens a sent or received local file reference (content:// URI, file:// scan cache URI,
- * absolute path, or MediaStore Download/Bridge/... relative path) in an external viewer app.
+ * Safely opens, shares, or generates downsampled thumbnails for local file references
+ * (content:// URI, file:// scan cache URI, absolute path, or MediaStore Download/Bridge/... path).
  */
 object FileOpener {
     fun openLocalReference(context: Context, rawRef: String, fileNameHint: String): Result<Unit> = runCatching {
+        val (viewUri, mime) = resolveUriAndMime(context, rawRef, fileNameHint)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(viewUri, mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(
+            Intent.createChooser(intent, fileNameHint.substringAfterLast('/').ifBlank { "Open file" }).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+        )
+    }
+
+    fun shareLocalReference(context: Context, rawRef: String, fileNameHint: String): Result<Unit> = runCatching {
+        val (shareUri, mime) = resolveUriAndMime(context, rawRef, fileNameHint)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, shareUri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(
+            Intent.createChooser(intent, fileNameHint.substringAfterLast('/').ifBlank { "Share file" }).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+        )
+    }
+
+    fun shareText(context: Context, text: String, title: String = "Share via Bridge"): Result<Unit> = runCatching {
+        require(text.isNotBlank()) { "Nothing to share." }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(
+            Intent.createChooser(intent, title).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+        )
+    }
+
+    fun loadThumbnailBitmap(
+        context: Context,
+        rawRef: String,
+        fileNameHint: String,
+        maxDim: Int = 96,
+    ): Bitmap? = runCatching {
+        val (uri, mime) = resolveUriAndMime(context, rawRef, fileNameHint)
+        if (!mime.startsWith("image/")) return@runCatching null
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+
+        var sample = 1
+        while ((bounds.outWidth / sample) > maxDim * 2 || (bounds.outHeight / sample) > maxDim * 2) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, opts)
+        }
+    }.getOrNull()
+
+    private fun resolveUriAndMime(context: Context, rawRef: String, fileNameHint: String): Pair<Uri, String> {
         val ref = rawRef.trim()
         require(ref.isNotEmpty()) { "File location is not available." }
 
@@ -40,14 +108,7 @@ object FileOpener {
         val mime = context.contentResolver.getType(viewUri)
             ?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
             ?: guessMimeFromName(fileNameHint.ifBlank { ref })
-
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(viewUri, mime)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(Intent.createChooser(intent, fileNameHint.substringAfterLast('/').ifBlank { "Open file" }).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        })
+        return viewUri to mime
     }
 
     private fun ensureAppOwnedFile(context: Context, file: File): File {
