@@ -18,8 +18,8 @@ interface SettingsDialogProps {
   settings: Settings;
   identity: LocalIdentityInfo | null;
   relayStatus?: RelayStatus | null;
-  theme: 'dark' | 'light';
-  onThemeChange: (t: 'dark' | 'light') => void;
+  theme: 'system' | 'dark' | 'light';
+  onThemeChange: (t: 'system' | 'dark' | 'light') => void;
   onSaved: (next: Settings) => void;
 }
 
@@ -261,7 +261,7 @@ export function SettingsDialog({
             <div>
               <span className="mb-1 block text-xs font-medium text-[var(--text-primary)]">Appearance</span>
               <div className="flex gap-2">
-                {(['dark', 'light'] as const).map((mode) => (
+                {(['system', 'dark', 'light'] as const).map((mode) => (
                   <button
                     key={mode}
                     type="button"
@@ -272,7 +272,7 @@ export function SettingsDialog({
                         : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]'
                     }`}
                   >
-                    {mode === 'dark' ? 'Black (Default)' : 'Light'}
+                    {mode === 'system' ? 'System' : mode === 'dark' ? 'Dark' : 'Light'}
                   </button>
                 ))}
               </div>

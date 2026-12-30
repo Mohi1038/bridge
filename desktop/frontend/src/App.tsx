@@ -82,9 +82,21 @@ function DeviceIcon({ os }: { os: string }) {
   return <Laptop className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />;
 }
 
+export type ThemeMode = 'system' | 'dark' | 'light';
+
+function readStoredTheme(): ThemeMode {
+  try {
+    const saved = localStorage.getItem('bridge-theme');
+    if (saved === 'system' || saved === 'dark' || saved === 'light') return saved;
+  } catch {
+    // Ignore storage access errors in restricted webviews.
+  }
+  return 'system';
+}
+
 export function App() {
   const [section, setSection] = useState<NavSection>('home');
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [theme, setTheme] = useState<ThemeMode>(readStoredTheme);
 
   const [identity, setIdentity] = useState<LocalIdentityInfo | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
@@ -132,7 +144,20 @@ export function App() {
   const wailsReady = isWailsRuntime();
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem('bridge-theme', theme);
+    } catch {
+      // Ignore storage access errors.
+    }
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
+    const apply = () => {
+      const resolved = theme === 'system' ? (mq?.matches ? 'dark' : 'light') : theme;
+      document.documentElement.setAttribute('data-theme', resolved);
+    };
+    apply();
+    if (theme !== 'system' || !mq) return;
+    mq.addEventListener('change', apply);
+    return () => mq.removeEventListener('change', apply);
   }, [theme]);
 
   const refreshInbox = useCallback(async () => {
