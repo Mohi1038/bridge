@@ -18,18 +18,23 @@ func TestParseSendPathsFromArgs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := parseSendPathsFromArgs([]string{"Bridge", "-psn_0_12345", "--send", f1, f2})
+	gotDirect := parseSendPathsFromArgs([]string{"--send", f1, f2})
 	want := []string{f1, f2}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("parseSendPathsFromArgs(--send) = %v, want %v", got, want)
+	if !reflect.DeepEqual(gotDirect, want) {
+		t.Fatalf("parseSendPathsFromArgs(--send at index 0) = %v, want %v", gotDirect, want)
 	}
 
-	gotBare := parseSendPathsFromArgs([]string{"Bridge", "-psn_0_999", f1})
+	got := parseSendPathsFromArgs([]string{"-psn_0_12345", "--send", f1, f2})
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("parseSendPathsFromArgs(-psn + --send) = %v, want %v", got, want)
+	}
+
+	gotBare := parseSendPathsFromArgs([]string{f1})
 	if !reflect.DeepEqual(gotBare, []string{f1}) {
 		t.Fatalf("parseSendPathsFromArgs(bare) = %v, want [%s]", gotBare, f1)
 	}
 
-	gotEmpty := parseSendPathsFromArgs([]string{"Bridge", "-psn_0_999", "--flag"})
+	gotEmpty := parseSendPathsFromArgs([]string{"-psn_0_999", "--flag"})
 	if len(gotEmpty) != 0 {
 		t.Fatalf("expected empty slice, got %v", gotEmpty)
 	}

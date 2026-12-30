@@ -26,10 +26,7 @@ var icon []byte
 func parseSendPathsFromArgs(args []string) []string {
 	var paths []string
 	afterSend := false
-	for i, arg := range args {
-		if i == 0 {
-			continue
-		}
+	for _, arg := range args {
 		if strings.HasPrefix(arg, "-psn_") {
 			continue
 		}
@@ -55,7 +52,7 @@ func parseSendPathsFromArgs(args []string) []string {
 
 func main() {
 	app := NewApp()
-	if initialPaths := parseSendPathsFromArgs(os.Args); len(initialPaths) > 0 {
+	if initialPaths := parseSendPathsFromArgs(os.Args[1:]); len(initialPaths) > 0 {
 		app.pendingSendPaths = initialPaths
 	}
 	startSystemTray(app)

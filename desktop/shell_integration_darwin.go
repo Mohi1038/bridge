@@ -49,7 +49,15 @@ func installShellIntegration() error {
 		appBundle = exe[:idx+4]
 	}
 
-	script := `if [ -d "` + appBundle + `" ]; then open -a "` + appBundle + `" --args --send "$@"; else "` + exe + `" --send "$@" & fi`
+	script := `APP_BIN="` + appBundle + `/Contents/MacOS/Bridge"
+if [ ! -x "$APP_BIN" ]; then APP_BIN="` + exe + `"; fi
+if pgrep -x Bridge >/dev/null 2>&1; then
+  "$APP_BIN" --send "$@"
+elif [ -d "` + appBundle + `" ]; then
+  open -a "` + appBundle + `" --args --send "$@"
+else
+  "$APP_BIN" --send "$@" &
+fi`
 	// Escape XML special characters in the embedded shell command.
 	escapedScript := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(script)
 
@@ -60,6 +68,10 @@ func installShellIntegration() error {
 	<key>NSServices</key>
 	<array>
 		<dict>
+			<key>NSBackgroundColorName</key>
+			<string>background</string>
+			<key>NSIconName</key>
+			<string>NSActionTemplate</string>
 			<key>NSMenuItem</key>
 			<dict>
 				<key>default</key>
@@ -178,18 +190,36 @@ func installShellIntegration() error {
 					<string>Automator</string>
 				</array>
 			</dict>
+			<key>isViewVisible</key>
+			<integer>1</integer>
 		</dict>
 	</array>
+	<key>connectors</key>
+	<dict/>
 	<key>workflowMetaData</key>
 	<dict>
-		<key>serviceApplicationBundleID</key>
-		<string>com.apple.finder</string>
+		<key>applicationBundleIDsByPath</key>
+		<dict/>
+		<key>applicationPaths</key>
+		<array/>
+		<key>inputTypeIdentifier</key>
+		<string>com.apple.Automator.fileSystemObject</string>
+		<key>outputTypeIdentifier</key>
+		<string>com.apple.Automator.nothing</string>
+		<key>presentationMode</key>
+		<integer>15</integer>
+		<key>processesInput</key>
+		<false/>
 		<key>serviceInputTypeIdentifier</key>
 		<string>com.apple.Automator.fileSystemObject</string>
 		<key>serviceOutputTypeIdentifier</key>
 		<string>com.apple.Automator.nothing</string>
 		<key>serviceProcessesInput</key>
-		<integer>0</integer>
+		<false/>
+		<key>systemImageName</key>
+		<string>NSActionTemplate</string>
+		<key>useAutomaticInputType</key>
+		<false/>
 		<key>workflowTypeIdentifier</key>
 		<string>com.apple.Automator.servicesMenu</string>
 	</dict>
