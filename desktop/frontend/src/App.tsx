@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
   Check,
@@ -46,6 +48,7 @@ import type {
   AutomationRun,
   ClipboardEntry,
   ConflictPolicy,
+  DiagnosticReport,
   DiscoveredPeer,
   HandoffPackage,
   InboxItem,
@@ -125,6 +128,9 @@ export function App() {
   const [clipboardDraft, setClipboardDraft] = useState('');
   const [editingAliasId, setEditingAliasId] = useState<string | null>(null);
   const [editingAliasValue, setEditingAliasValue] = useState('');
+  const [probingDeviceId, setProbingDeviceId] = useState<string | null>(null);
+  const [probeResults, setProbeResults] = useState<Record<string, DiagnosticReport>>({});
+  const [cleaningDuplicates, setCleaningDuplicates] = useState(false);
 
   const [pairDialogOpen, setPairDialogOpen] = useState(false);
   const [pairInitialAddr, setPairInitialAddr] = useState('');
@@ -555,6 +561,91 @@ export function App() {
     setEditingAliasId(null);
     notify(`Renamed device to ${editingAliasValue.trim()}.`, 'success');
     void refreshAll();
+  };
+
+  const staleDuplicates = useMemo(() => {
+    const isOnline = (d: TrustedDevice) => Boolean(peerMap.get(d.deviceId)?.online);
+    const freshness = (d: TrustedDevice) => Math.max(d.lastSeenAt || 0, d.pairedAt || 0);
+    const outranks = (a: TrustedDevice, b: TrustedDevice) => {
+      const aOn = isOnline(a);
+      const bOn = isOnline(b);
+      if (aOn !== bOn) return aOn;
+      const aTime = freshness(a);
+      const bTime = freshness(b);
+      if (aTime !== bTime) return aTime > bTime;
+      return a.deviceId < b.deviceId;
+    };
+    return trustedDevices.filter((dev) => {
+      if (isOnline(dev)) return false;
+      const normName = dev.name.trim().toLowerCase();
+      const endpoint = dev.lastIp && dev.port > 0 ? `${dev.lastIp}:${dev.port}` : '';
+      return trustedDevices.some((other) => {
+        if (other.deviceId === dev.deviceId) return false;
+        const otherName = other.name.trim().toLowerCase();
+        const otherEndpoint = other.lastIp && other.port > 0 ? `${other.lastIp}:${other.port}` : '';
+        const sameName = Boolean(normName && otherName && normName === otherName);
+        const sameEndpoint = Boolean(endpoint && otherEndpoint && endpoint === otherEndpoint);
+        return (sameName || sameEndpoint) && outranks(other, dev);
+      });
+    });
+  }, [trustedDevices, peerMap]);
+
+  const handleProbeDevice = async (dev: TrustedDevice) => {
+    const addr = dev.lastIp && dev.port > 0 ? `${dev.lastIp}:${dev.port}` : '';
+    if (!addr) {
+      setProbeResults((prev) => ({
+        ...prev,
+        [dev.deviceId]: {
+          address: '',
+          tcpReachable: false,
+          tcpLatencyMs: 0,
+          tls13Verified: false,
+          error: 'No saved IP address for this device yet.',
+        },
+      }));
+      return;
+    }
+    setProbingDeviceId(dev.deviceId);
+    try {
+      const report = await bridgeApi.probeEndpoint(addr);
+      setProbeResults((prev) => ({ ...prev, [dev.deviceId]: report }));
+    } catch (e) {
+      setProbeResults((prev) => ({
+        ...prev,
+        [dev.deviceId]: {
+          address: addr,
+          tcpReachable: false,
+          tcpLatencyMs: 0,
+          tls13Verified: false,
+          error: e instanceof Error ? e.message : 'Connection probe failed',
+        },
+      }));
+    } finally {
+      setProbingDeviceId((cur) => (cur === dev.deviceId ? null : cur));
+    }
+  };
+
+  const handleCleanDuplicates = async () => {
+    if (staleDuplicates.length === 0 || cleaningDuplicates) return;
+    setCleaningDuplicates(true);
+    try {
+      let removed = 0;
+      for (const dev of staleDuplicates) {
+        await bridgeApi.deleteDevice(dev.deviceId);
+        removed += 1;
+      }
+      setProbeResults((prev) => {
+        const next = { ...prev };
+        for (const dev of staleDuplicates) delete next[dev.deviceId];
+        return next;
+      });
+      notify(`Removed ${removed} offline duplicate device${removed === 1 ? '' : 's'}.`, 'success');
+      await refreshAll();
+    } catch (e) {
+      setBannerError(e instanceof Error ? e.message : 'Failed to clean duplicate devices');
+    } finally {
+      setCleaningDuplicates(false);
+    }
   };
 
   const activeHandoffsCount = useMemo(
@@ -1718,6 +1809,29 @@ export function App() {
                 <h2 className="text-xs font-medium uppercase tracking-wider text-[var(--text-secondary)]">
                   Trusted Devices
                 </h2>
+                {staleDuplicates.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--accent-warning)]/50 bg-[var(--bg-surface)] px-4 py-3 text-xs">
+                    <div className="flex items-start gap-2.5 text-[var(--accent-warning)]">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                      <div>
+                        <div className="font-medium">
+                          {staleDuplicates.length} offline duplicate device{staleDuplicates.length === 1 ? '' : 's'} detected
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                          Older offline entries share the same name or IP:port as an active device.
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={cleaningDuplicates}
+                      onClick={() => void handleCleanDuplicates()}
+                      className="rounded border border-[var(--accent-warning)]/60 bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--accent-warning)] hover:border-[var(--accent-warning)] disabled:opacity-60"
+                    >
+                      {cleaningDuplicates ? 'Cleaning…' : 'Clean Offline Duplicates'}
+                    </button>
+                  </div>
+                )}
                 {trustedDevices.length === 0 ? (
                   <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 text-xs text-[var(--text-secondary)]">
                     No trusted devices paired yet.
@@ -1726,6 +1840,11 @@ export function App() {
                   <ul className="space-y-2.5">
                     {trustedDevices.map((dev) => {
                       const live = peerMap.get(dev.deviceId);
+                      const probe = probeResults[dev.deviceId];
+                      const isProbing = probingDeviceId === dev.deviceId;
+                      const idMatch = Boolean(probe?.peerId && probe.peerId === dev.deviceId);
+                      const idMismatch = Boolean(probe?.peerId && probe.peerId !== dev.deviceId);
+                      const probeFailed = Boolean(probe && (!probe.tcpReachable || !probe.tls13Verified || probe.error));
                       return (
                         <li key={dev.deviceId} className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
                           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1776,6 +1895,15 @@ export function App() {
                             </div>
 
                             <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <button
+                                type="button"
+                                disabled={isProbing}
+                                onClick={() => void handleProbeDevice(dev)}
+                                className="flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-60"
+                              >
+                                <Activity className={`h-3 w-3 ${isProbing ? 'animate-pulse' : ''}`} aria-hidden="true" />
+                                <span>{isProbing ? 'Testing…' : 'Test Connection'}</span>
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1856,6 +1984,61 @@ export function App() {
                               </button>
                             </div>
                           </div>
+                          {probe && (
+                            <div
+                              className={`mt-3 flex flex-wrap items-start justify-between gap-2 rounded border px-3 py-2 text-[11px] ${
+                                idMatch && !probeFailed
+                                  ? 'border-[var(--accent-success)]/45 bg-[var(--bg-canvas)] text-[var(--accent-success)]'
+                                  : idMismatch
+                                    ? 'border-[var(--accent-warning)]/50 bg-[var(--bg-canvas)] text-[var(--accent-warning)]'
+                                    : 'border-[var(--accent-danger)]/45 bg-[var(--bg-canvas)] text-[var(--accent-danger)]'
+                              }`}
+                            >
+                              <div className="space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-2 font-medium">
+                                  <span className="mono tabular-nums">
+                                    {probe.tcpReachable ? `TCP ${probe.tcpLatencyMs}ms` : 'TCP unreachable'}
+                                  </span>
+                                  <span>·</span>
+                                  <span>{probe.tls13Verified ? 'TLS 1.3 Verified' : 'TLS not verified'}</span>
+                                  {idMatch && (
+                                    <>
+                                      <span>·</span>
+                                      <span>Identity matches</span>
+                                    </>
+                                  )}
+                                  {idMismatch && (
+                                    <>
+                                      <span>·</span>
+                                      <span>Different device ID at this IP — phone may have been reinstalled</span>
+                                    </>
+                                  )}
+                                </div>
+                                {probeFailed && (
+                                  <div className="text-[var(--text-secondary)]">
+                                    {probe.error ? `${probe.error} · ` : ''}
+                                    {isMac
+                                      ? 'Check macOS Local Network permission and ensure both devices share the same Wi-Fi.'
+                                      : 'Ensure both devices share the same Wi-Fi and firewall allows the Bridge port.'}
+                                  </div>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                aria-label={`Dismiss diagnostics for ${dev.name}`}
+                                onClick={() =>
+                                  setProbeResults((prev) => {
+                                    const next = { ...prev };
+                                    delete next[dev.deviceId];
+                                    return next;
+                                  })
+                                }
+                                className="rounded p-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                              >
+                                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          )}
                         </li>
                       );
                     })}
