@@ -1,15 +1,21 @@
 package dev.bridge.app.server
 
 import android.content.ContentResolver
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import dev.bridge.app.crypto.BridgeIdentity
 import dev.bridge.app.data.BridgeRepository
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.io.OutputStream
+import java.security.DigestOutputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
@@ -225,15 +231,6 @@ class WebShareServer(
                 val idx = lines[i].indexOf(':')
                 if (idx > 0) headers[lines[i].substring(0, idx).trim().lowercase()] = lines[i].substring(idx + 1).trim()
             }
-            val contentLen = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 512 * 1024) ?: 0
-            val body = ByteArray(contentLen)
-            var off = 0
-            while (off < contentLen) {
-                val n = inp.read(body, off, contentLen - off)
-                if (n <= 0) break
-                off += n
-            }
-
             val segs = path.trim('/').split('/')
             if (segs.size < 2 || segs[0] != "s") {
                 writeText(out, 404, "text/plain", "Not found")
@@ -246,6 +243,21 @@ class WebShareServer(
                 writeHtml(out, 410, renderHtml("Link expired", "<p class='sub'>This temporary Bridge link is no longer active.</p>"))
                 stopIfIdle()
                 return
+            }
+
+            val isStreamingUpload = method == "POST" && segs.size == 3 && segs[2] == "upload"
+            val body = if (isStreamingUpload) {
+                ByteArray(0)
+            } else {
+                val contentLen = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 512 * 1024) ?: 0
+                val buf = ByteArray(contentLen)
+                var off = 0
+                while (off < contentLen) {
+                    val n = inp.read(buf, off, contentLen - off)
+                    if (n <= 0) break
+                    off += n
+                }
+                buf
             }
 
             if (method == "POST" && segs.size == 3 && segs[2] == "auth") {
@@ -301,14 +313,90 @@ class WebShareServer(
                     writeHtml(out, 200, renderHtml(escapeHtml(link.title), sb.toString()))
                 } else {
                     val dropHtml = """
-                        <p class='sub'>Send a note or link directly to $devName's Bridge Inbox.</p>
+                        <p class='sub'>Send files or a note directly to $devName's Bridge Inbox—no app required.</p>
+                        <form method='post' action='/s/${escapeHtml(token)}/upload' enctype='multipart/form-data' style='margin-bottom:16px'>
+                          <input class='field' type='file' name='files' multiple required/>
+                          <button type='submit' class='btn'>Upload Files to $devName</button>
+                        </form>
+                        <hr style='border:0;border-top:1px solid var(--border);margin:14px 0'/>
                         <form method='post' action='/s/${escapeHtml(token)}/note'>
-                          <textarea name='text' rows='4' required placeholder='Paste link or note...' class='field'></textarea>
-                          <button type='submit' class='btn'>Send to Inbox</button>
+                          <textarea name='text' rows='3' required placeholder='Or paste a link or note...' class='field'></textarea>
+                          <button type='submit' class='btn'>Send Note to Inbox</button>
                         </form>
                     """.trimIndent()
                     writeHtml(out, 200, renderHtml(escapeHtml(link.title), dropHtml))
                 }
+                return
+            }
+
+            if (isStreamingUpload && link.mode == "receive") {
+                val boundary = MultipartStreamParser.extractBoundary(headers["content-type"].orEmpty())
+                if (boundary == null) {
+                    writeHtml(out, 400, renderHtml("Invalid Upload", "<p class='err'>Expected multipart/form-data upload.</p>"))
+                    return
+                }
+                val allowed = synchronized(lock) {
+                    if (!link.isActive()) false else {
+                        link.usedCount++
+                        true
+                    }
+                }
+                if (!allowed) {
+                    writeHtml(out, 410, renderHtml("Upload limit reached", "<p class='err'>This temporary upload link is no longer active.</p>"))
+                    stopIfIdle()
+                    return
+                }
+                val savedNames = mutableListOf<String>()
+                val uploadRes = runCatching {
+                    s.soTimeout = 120_000
+                    val maxBytes = 512L * 1024L * 1024L
+                    MultipartStreamParser.parse(inp, boundary, maxBytes) { part ->
+                        val tempFile = File.createTempFile("ws-", ".part", repo.stagingDir)
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        val fileOut = DigestOutputStream(FileOutputStream(tempFile), digest)
+                        object : OutputStream() {
+                            private var size = 0L
+                            override fun write(b: Int) {
+                                fileOut.write(b)
+                                size++
+                            }
+                            override fun write(b: ByteArray, off: Int, len: Int) {
+                                fileOut.write(b, off, len)
+                                size += len
+                            }
+                            override fun close() {
+                                fileOut.close()
+                                if (size > 0L) {
+                                    val shaHex = digest.digest().joinToString("") { "%02x".format(it) }
+                                    val savedPath = saveUploadedFile(tempFile, part.fileName, part.contentType)
+                                    if (savedPath != null) {
+                                        repo.createLocalInboxFile(
+                                            fileName = part.fileName,
+                                            localPath = savedPath,
+                                            sha256 = shaHex,
+                                            mimeType = part.contentType,
+                                            sizeBytes = size,
+                                            tags = listOf("browser-drop"),
+                                            deviceName = "Browser Drop",
+                                        )
+                                        savedNames.add(part.fileName)
+                                    }
+                                }
+                                tempFile.delete()
+                            }
+                        }
+                    }
+                }
+                if (uploadRes.isFailure) {
+                    writeHtml(out, 400, renderHtml("Upload Failed", "<p class='err'>${escapeHtml(uploadRes.exceptionOrNull()?.message ?: "Upload interrupted.")}</p>"))
+                } else if (savedNames.isEmpty()) {
+                    writeHtml(out, 400, renderHtml("No Files Selected", "<p class='err'>Choose at least one non-empty file to upload.</p>"))
+                } else {
+                    val listItems = savedNames.joinToString("") { "<div class='sub' style='margin:4px 0'>• ${escapeHtml(it)}</div>" }
+                    val html = "<p class='ok' style='margin-bottom:10px'>Uploaded ${savedNames.size} file(s) to Bridge Inbox.</p>$listItems<a href='/s/${escapeHtml(token)}' class='btn' style='margin-top:14px'>Send More</a>"
+                    writeHtml(out, 200, renderHtml("Upload Complete", html))
+                }
+                stopIfIdle()
                 return
             }
 
@@ -486,6 +574,27 @@ class WebShareServer(
         out.write(hdr.toByteArray(Charsets.US_ASCII))
         out.write(bytes)
         out.flush()
+    }
+
+    private fun saveUploadedFile(tempFile: File, fileName: String, contentType: String): String? {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+            put(MediaStore.Downloads.MIME_TYPE, contentType.ifBlank { "application/octet-stream" })
+            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Bridge")
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+        return runCatching {
+            resolver.openOutputStream(uri)?.use { outStream ->
+                tempFile.inputStream().use { inStream -> inStream.copyTo(outStream, 128 * 1024) }
+            } ?: error("Could not open MediaStore stream")
+            val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+            resolver.update(uri, done, null, null)
+            uri.toString()
+        }.onFailure {
+            resolver.delete(uri, null, null)
+        }.getOrNull()
     }
 
     private fun parseQueryParam(encoded: String, key: String): String {

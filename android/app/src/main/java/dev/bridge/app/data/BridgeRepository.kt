@@ -226,6 +226,40 @@ class BridgeRepository(private val context: Context) {
         return item
     }
 
+    fun createLocalInboxFile(
+        fileName: String,
+        localPath: String,
+        sha256: String,
+        mimeType: String,
+        sizeBytes: Long,
+        tags: List<String> = listOf("browser-drop"),
+        deviceName: String = "Browser Drop",
+    ): InboxItemRecord {
+        val now = System.currentTimeMillis()
+        val kind = when {
+            mimeType.startsWith("image/") -> "image"
+            mimeType.startsWith("application/pdf") || mimeType.startsWith("text/") -> "document"
+            else -> "file"
+        }
+        val item = InboxItemRecord(
+            id = java.util.UUID.randomUUID().toString(),
+            kind = kind,
+            title = fileName,
+            relPath = fileName,
+            localPath = localPath,
+            sha256 = sha256,
+            mimeType = mimeType,
+            sizeBytes = sizeBytes,
+            sourceDeviceName = deviceName,
+            sourceApp = "Browser Drop",
+            tags = normalizeTags(tags),
+            createdAt = now,
+            updatedAt = now,
+        )
+        upsertInboxWithDedup(item)
+        return item
+    }
+
     fun ingestTransferToInbox(tr: TransferRecord) {
         if (tr.direction != "receive" || tr.status != "completed") return
         val now = System.currentTimeMillis()

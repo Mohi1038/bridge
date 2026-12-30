@@ -108,6 +108,7 @@ class MainActivity : ComponentActivity() {
     private val pendingSharedUrisState = mutableStateOf<List<Uri>>(emptyList())
     private val pendingSharedTextState = mutableStateOf("")
     private val pendingSharedSubjectState = mutableStateOf("")
+    private val pendingDirectTargetIdState = mutableStateOf<String?>(null)
     private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var clipboardManager: ClipboardManager
     private var clipListener: ClipboardManager.OnPrimaryClipChangedListener? = null
@@ -185,6 +186,7 @@ class MainActivity : ComponentActivity() {
                     pendingSharedUris = pendingSharedUrisState.value,
                     pendingSharedText = pendingSharedTextState.value,
                     pendingSharedSubject = pendingSharedSubjectState.value,
+                    pendingDirectTargetId = pendingDirectTargetIdState.value,
                     quickActionRequested = quickActionRequestedState.value,
                     onClearIncomingApproval = { incomingApprovalState.value = null },
                     onClearQuickAction = { quickActionRequestedState.value = false },
@@ -192,6 +194,7 @@ class MainActivity : ComponentActivity() {
                         pendingSharedUrisState.value = emptyList()
                         pendingSharedTextState.value = ""
                         pendingSharedSubjectState.value = ""
+                        pendingDirectTargetIdState.value = null
                     },
                 )
             }
@@ -234,6 +237,7 @@ class MainActivity : ComponentActivity() {
             quickActionRequestedState.value = true
             return
         }
+        val directTarget = dev.bridge.app.share.DirectShareManager.extractTargetDeviceId(intent)
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -248,10 +252,12 @@ class MainActivity : ComponentActivity() {
                     pendingSharedUrisState.value = listOf(uri)
                     pendingSharedTextState.value = ""
                     pendingSharedSubjectState.value = subject
+                    pendingDirectTargetIdState.value = directTarget
                 } else if (text.isNotBlank()) {
                     pendingSharedUrisState.value = emptyList()
                     pendingSharedTextState.value = text
                     pendingSharedSubjectState.value = subject
+                    pendingDirectTargetIdState.value = directTarget
                 }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
@@ -265,6 +271,7 @@ class MainActivity : ComponentActivity() {
                     pendingSharedUrisState.value = uris
                     pendingSharedTextState.value = ""
                     pendingSharedSubjectState.value = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
+                    pendingDirectTargetIdState.value = directTarget
                 }
             }
         }
@@ -294,6 +301,7 @@ private fun BridgeAppScreen(
     pendingSharedUris: List<Uri>,
     pendingSharedText: String,
     pendingSharedSubject: String,
+    pendingDirectTargetId: String?,
     quickActionRequested: Boolean,
     onClearIncomingApproval: () -> Unit,
     onClearQuickAction: () -> Unit,
@@ -333,6 +341,35 @@ private fun BridgeAppScreen(
     var showRemoteBrowseDialog by remember { mutableStateOf(false) }
     var probeTick by remember { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(activeTrusted) {
+        dev.bridge.app.share.DirectShareManager.syncShortcuts(context, activeTrusted)
+    }
+
+    LaunchedEffect(pendingDirectTargetId, pendingSharedUris, pendingSharedText, activeTrusted) {
+        val targetId = pendingDirectTargetId ?: return@LaunchedEffect
+        val peer = activeTrusted.firstOrNull { it.deviceId == targetId } ?: return@LaunchedEffect
+        if (pendingSharedUris.isEmpty() && pendingSharedText.isBlank()) return@LaunchedEffect
+        val urisToSend = pendingSharedUris.toList()
+        val textToSend = pendingSharedText
+        selectedDeviceId = peer.deviceId
+        onClearPendingShare()
+        activeTab = 2
+        snackbarHostState.showSnackbar("Sending to ${peer.name}…")
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                if (urisToSend.isNotEmpty()) {
+                    client.sendFiles(context.contentResolver, urisToSend, peer)
+                } else {
+                    client.sendText(textToSend, peer)
+                }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    statusBanner = err.message ?: "Direct Share failed"
+                }
+            }
+        }
+    }
     val showToast: (String) -> Unit = { msg ->
         scope.launch {
             snackbarHostState.currentSnackbarData?.dismiss()
