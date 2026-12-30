@@ -8,6 +8,6 @@ Commands:
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/Mohi1038/bridge/releases/download/v0.3.0/Bridge-v0.3.0-windows-amd64.exe
-    InstallerSha256: 280D72D29D7E58A68C97412700CE5A1AC5A86576F0A489F3638912FF8DCAF607
+    InstallerSha256: 1CACBE2F44EBF62C53215643B472B78964347DD4570B81AB0917E50FF3D0BAF0
 ManifestType: installer
 ManifestVersion: 1.6.0
