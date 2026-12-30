@@ -29,7 +29,7 @@ import {
 } from 'lucide-react';
 import { AutomateView } from './components/AutomateView';
 import { BridgeLogo } from './components/BridgeLogo';
-import { CommandSearchDialog } from './components/CommandSearchDialog';
+import { CommandSearchDialog, type CommandAction } from './components/CommandSearchDialog';
 import { HandoffView } from './components/HandoffView';
 import { InboxView } from './components/InboxView';
 import { IncomingTransferDialog } from './components/IncomingTransferDialog';
@@ -594,6 +594,133 @@ export function App() {
   };
 
   const isMac = (identity?.os ?? '').toLowerCase() === 'darwin' || navigator.platform.toLowerCase().includes('mac');
+
+  const cycleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next: ThemeMode = prev === 'system' ? 'dark' : prev === 'dark' ? 'light' : 'system';
+      const label = next === 'system' ? 'System' : next === 'dark' ? 'Dark' : 'Light';
+      notify(`Theme switched to ${label}.`, 'info');
+      return next;
+    });
+  }, [notify]);
+
+  const commandActions = useMemo<CommandAction[]>(() => {
+    const mod = isMac ? '⌘' : 'Ctrl+';
+    const nextThemeLabel = theme === 'system' ? 'Dark' : theme === 'dark' ? 'Light' : 'System';
+    return [
+      {
+        id: 'pair',
+        label: 'Pair Device',
+        subtitle: 'Scan QR or connect by IP with SAS verification',
+        keywords: ['connect', 'qr', 'ip', 'add'],
+        icon: <Plus className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => {
+          setPairInitialAddr('');
+          setPairDialogOpen(true);
+        },
+      },
+      {
+        id: 'send-files',
+        label: 'Send Files',
+        subtitle: activeTargetDevice ? `To ${activeTargetDevice.name}` : 'Pick a trusted device first',
+        keywords: ['upload', 'transfer', 'file'],
+        icon: <FileUp className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => void handleSelectFiles(),
+      },
+      {
+        id: 'send-folder',
+        label: 'Send Folder',
+        subtitle: activeTargetDevice ? `To ${activeTargetDevice.name}` : 'Pick a trusted device first',
+        keywords: ['directory', 'transfer', 'folder'],
+        icon: <FolderUp className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => void handleSelectFolder(),
+      },
+      {
+        id: 'send-text',
+        label: 'Send Text / Link',
+        subtitle: 'Send a note or URL directly to a peer',
+        keywords: ['note', 'url', 'message', 'paste'],
+        icon: <Send className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => setSendTextOpen(true),
+      },
+      {
+        id: 'qr-share',
+        label: 'Create Temporary QR Share',
+        subtitle: 'Share files with any browser on local Wi-Fi',
+        keywords: ['webshare', 'browser', 'link', 'qr'],
+        icon: <QrCode className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => {
+          setWebShareMode('download');
+          setWebShareOpen(true);
+        },
+      },
+      {
+        id: 'cycle-theme',
+        label: `Switch Theme to ${nextThemeLabel}`,
+        subtitle: `Current: ${theme} (System → Dark → Light)`,
+        keywords: ['theme', 'appearance', 'dark', 'light', 'system'],
+        icon: <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: cycleTheme,
+      },
+      {
+        id: 'settings',
+        label: 'Open Settings',
+        subtitle: 'Identity, theme, relay, conflict policy',
+        shortcut: `${mod},`,
+        keywords: ['preferences', 'config', 'relay'],
+        icon: <SettingsIcon className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => setSettingsOpen(true),
+      },
+      {
+        id: 'nav-inbox',
+        label: 'Go to Inbox',
+        shortcut: `${mod}2`,
+        keywords: ['navigate', 'jump', 'ocr', 'notes'],
+        icon: <Inbox className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => setSection('inbox'),
+      },
+      {
+        id: 'nav-handoff',
+        label: 'Go to Handoff',
+        shortcut: `${mod}3`,
+        keywords: ['navigate', 'jump', 'resume'],
+        icon: <Share2 className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => setSection('handoff'),
+      },
+      {
+        id: 'nav-transfers',
+        label: 'Go to Transfers',
+        shortcut: `${mod}4`,
+        keywords: ['navigate', 'jump', 'history', 'progress'],
+        icon: <FileUp className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => setSection('transfers'),
+      },
+      {
+        id: 'nav-clipboard',
+        label: 'Go to Clipboard',
+        shortcut: `${mod}5`,
+        keywords: ['navigate', 'jump', 'copy'],
+        icon: <ClipboardIcon className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => setSection('clipboard'),
+      },
+      {
+        id: 'nav-devices',
+        label: 'Go to Devices',
+        shortcut: `${mod}6`,
+        keywords: ['navigate', 'jump', 'peers', 'diagnose'],
+        icon: <Laptop className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => setSection('devices'),
+      },
+      {
+        id: 'nav-automate',
+        label: 'Go to Automate',
+        shortcut: `${mod}7`,
+        keywords: ['navigate', 'jump', 'rules'],
+        icon: <Zap className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => setSection('automate'),
+      },
+    ];
+  }, [activeTargetDevice, cycleTheme, handleSelectFiles, handleSelectFolder, isMac, theme]);
 
   return (
     <div
@@ -1799,6 +1926,7 @@ export function App() {
           return await bridgeApi.searchUniversal({ query: q, sourceType, limit: 35 });
         }}
         onSelectResult={handleSelectSearchHit}
+        actions={commandActions}
       />
 
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
