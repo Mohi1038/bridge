@@ -3,6 +3,8 @@ package main
 import (
 	"embed"
 	"log"
+	"os"
+	"strings"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/menu"
@@ -21,8 +23,41 @@ var assets embed.FS
 //go:embed build/appicon.png
 var icon []byte
 
+func parseSendPathsFromArgs(args []string) []string {
+	var paths []string
+	afterSend := false
+	for i, arg := range args {
+		if i == 0 {
+			continue
+		}
+		if strings.HasPrefix(arg, "-psn_") {
+			continue
+		}
+		if arg == "--send" {
+			afterSend = true
+			continue
+		}
+		if afterSend {
+			if arg != "" {
+				paths = append(paths, arg)
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		if _, err := os.Stat(arg); err == nil {
+			paths = append(paths, arg)
+		}
+	}
+	return paths
+}
+
 func main() {
 	app := NewApp()
+	if initialPaths := parseSendPathsFromArgs(os.Args); len(initialPaths) > 0 {
+		app.pendingSendPaths = initialPaths
+	}
 	startSystemTray(app)
 
 	appMenu := menu.NewMenu()
@@ -57,7 +92,11 @@ func main() {
 		HideWindowOnClose: true,
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "dev.bridge.app.singleinstance",
-			OnSecondInstanceLaunch: func(_ options.SecondInstanceData) {
+			OnSecondInstanceLaunch: func(data options.SecondInstanceData) {
+				if paths := parseSendPathsFromArgs(data.Args); len(paths) > 0 {
+					go app.SendPathsToDefaultPeer(paths)
+					return
+				}
 				if app.ctx != nil {
 					runtime.WindowUnminimise(app.ctx)
 					runtime.Show(app.ctx)

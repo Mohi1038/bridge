@@ -22,6 +22,7 @@ type App struct {
 	engine            *bridge.Engine
 	clipWatcher       *ClipboardWatcher
 	screenshotWatcher *ScreenshotWatcher
+	pendingSendPaths  []string
 }
 
 // NewApp creates a new App instance.
@@ -52,6 +53,14 @@ func (a *App) startup(ctx context.Context) {
 	a.clipWatcher.Start(ctx)
 	a.screenshotWatcher = NewScreenshotWatcher(a.engine)
 	a.screenshotWatcher.Start(ctx)
+	if len(a.pendingSendPaths) > 0 {
+		paths := append([]string(nil), a.pendingSendPaths...)
+		a.pendingSendPaths = nil
+		go func() {
+			time.Sleep(1500 * time.Millisecond)
+			a.SendPathsToDefaultPeer(paths)
+		}()
+	}
 }
 
 func (a *App) shutdown(ctx context.Context) {
@@ -766,6 +775,21 @@ func (a *App) CopyTextToClipboard(text string) error {
 		return a.clipWatcher.WriteLocalWithoutBroadcast(text)
 	}
 	return writeOSClipboard(text)
+}
+
+func (a *App) GetShellIntegrationStatus() map[string]any {
+	return map[string]any{
+		"installed": isShellIntegrationInstalled(),
+		"label":     shellIntegrationLabel(),
+	}
+}
+
+func (a *App) InstallShellIntegration() error {
+	return installShellIntegration()
+}
+
+func (a *App) UninstallShellIntegration() error {
+	return uninstallShellIntegration()
 }
 
 func (a *App) defaultTargetDevice() (bridge.TrustedDevice, bool) {

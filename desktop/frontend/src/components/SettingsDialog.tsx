@@ -46,6 +46,8 @@ export function SettingsDialog({
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [extConfig, setExtConfig] = useState<ExtensionConfig | null>(null);
   const [extCopied, setExtCopied] = useState(false);
+  const [shellStatus, setShellStatus] = useState<{ installed: boolean; label: string } | null>(null);
+  const [shellBusy, setShellBusy] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [updateError, setUpdateError] = useState('');
@@ -57,6 +59,7 @@ export function SettingsDialog({
     setExcludedText(settings.excludedClipboardApps.join(', '));
     if (open && isWailsRuntime()) {
       void bridgeApi.getExtensionConfig().then((cfg) => setExtConfig(cfg)).catch(() => {});
+      void bridgeApi.getShellIntegrationStatus().then((st) => setShellStatus(st)).catch(() => {});
       if (tab === 'audit') {
         void bridgeApi.listAuditLogs(50).then((logs) => setAuditLogs(logs ?? [])).catch(() => {});
       }
@@ -394,6 +397,43 @@ export function SettingsDialog({
               </div>
             )}
           </div>
+
+          {shellStatus && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs">
+              <div className="min-w-0 flex-1">
+                <div className="font-medium text-[var(--text-primary)]">
+                  Right-Click Send Integration
+                </div>
+                <div className="text-[11px] text-[var(--text-secondary)]">
+                  {shellStatus.label}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={shellBusy}
+                onClick={async () => {
+                  setShellBusy(true);
+                  setError('');
+                  try {
+                    if (shellStatus.installed) {
+                      await bridgeApi.uninstallShellIntegration();
+                    } else {
+                      await bridgeApi.installShellIntegration();
+                    }
+                    const next = await bridgeApi.getShellIntegrationStatus();
+                    setShellStatus(next);
+                  } catch (e) {
+                    setError(e instanceof Error ? e.message : 'Unable to update shell integration');
+                  } finally {
+                    setShellBusy(false);
+                  }
+                }}
+                className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-50"
+              >
+                {shellBusy ? 'Updating…' : shellStatus.installed ? 'Remove' : 'Install'}
+              </button>
+            </div>
+          )}
 
           {extConfig?.running && (
             <div className="space-y-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs">

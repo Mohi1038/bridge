@@ -140,4 +140,8 @@ export const bridgeApi = {
   listMirroredNotifications: () => invoke<MirroredNotification[]>('ListMirroredNotifications'),
   dismissMirroredNotification: (id: string) => invoke<void>('DismissMirroredNotification', id),
   copyTextToClipboard: (text: string) => invoke<void>('CopyTextToClipboard', text),
+  getShellIntegrationStatus: () =>
+    invoke<{ installed: boolean; label: string }>('GetShellIntegrationStatus'),
+  installShellIntegration: () => invoke<void>('InstallShellIntegration'),
+  uninstallShellIntegration: () => invoke<void>('UninstallShellIntegration'),
 };
