@@ -126,6 +126,45 @@ class BridgeClient(
         }
     }
 
+    data class RelayProbeResult(
+        val reachable: Boolean,
+        val latencyMs: Long,
+        val mode: String = "",
+        val error: String = "",
+    )
+
+    fun probeRelayServer(rawUrl: String): RelayProbeResult {
+        val base = rawUrl.trim().trimEnd('/')
+        if (!base.startsWith("https://") && !base.startsWith("http://")) {
+            return RelayProbeResult(reachable = false, latencyMs = 0L, error = "URL must start with https:// or http://")
+        }
+        return runCatching {
+            val probeClient = OkHttpClient.Builder()
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(5, TimeUnit.SECONDS)
+                .callTimeout(5, TimeUnit.SECONDS)
+                .build()
+            val req = Request.Builder().url("$base/v1/relay/health").get().build()
+            val start = System.currentTimeMillis()
+            probeClient.newCall(req).execute().use { resp ->
+                val latency = (System.currentTimeMillis() - start).coerceAtLeast(0L)
+                if (!resp.isSuccessful) {
+                    return@use RelayProbeResult(reachable = false, latencyMs = latency, error = "HTTP ${resp.code} from relay")
+                }
+                val obj = JSONObject(resp.body?.string().orEmpty())
+                val status = obj.optString("status")
+                val mode = obj.optString("mode")
+                if (status == "ok" && mode == "zero-knowledge-tls13-passthrough") {
+                    RelayProbeResult(reachable = true, latencyMs = latency, mode = mode)
+                } else {
+                    RelayProbeResult(reachable = false, latencyMs = latency, mode = mode, error = "Unexpected mode: $mode")
+                }
+            }
+        }.getOrElse { err ->
+            RelayProbeResult(reachable = false, latencyMs = 0L, error = err.message ?: "Relay unreachable")
+        }
+    }
+
     fun pushNotification(
         peer: TrustedDevice,
         appPackage: String,

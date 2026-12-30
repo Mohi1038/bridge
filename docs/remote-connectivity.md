@@ -38,3 +38,22 @@ The standalone relay daemon ships inside the standard `bridge` CLI binary (`core
 ### Infrastructure & Resource Costs
 - **Compute & Memory:** Stateless in-memory splice (`io.Copy` with 32 KiB kernel buffers, zero disk storage, zero database). A single **1 vCPU / 512 MB RAM** VPS (\$3.50–\$5/month on Hetzner, Fly.io, DigitalOcean, or Oracle Free Tier) easily handles hundreds of idle control connections and 200+ Mbps of concurrent TLS passthrough streams.
 - **Bandwidth:** Every 1 GB transferred via Relay consumes **1 GB ingress + 1 GB egress** on the VPS (whereas LAN and VPN transfers consume **0 bytes** of VPS bandwidth). Because Bridge always attempts direct LAN/VPN first (`2.2s` dial timeout), co-located devices automatically bypass the relay and incur zero relay bandwidth.
+
+---
+
+## 4. 60-Second Cloud Deploy Templates
+
+Ready-to-use deployment templates live in [`deploy/relay/`](../deploy/relay/):
+
+- **Fly.io (256 MB shared CPU, auto-HTTPS, scale-to-zero):**
+  ```bash
+  fly deploy --config deploy/relay/fly.toml
+  ```
+- **Render Blueprint (free web service):**
+  Point Render Blueprints at [`deploy/relay/render.yaml`](../deploy/relay/render.yaml).
+- **Docker Compose + Caddy (automatic Let's Encrypt HTTPS + HTTP/1.1 `101` upgrade passthrough):**
+  ```bash
+  RELAY_DOMAIN=relay.yourdomain.com docker compose -f deploy/relay/docker-compose.yml up -d
+  ```
+
+After deploying, open **Settings → Remote Relay** on Desktop or Android, paste `https://relay.yourdomain.com`, and click **Test Relay** to verify live latency and `zero-knowledge-tls13-passthrough` mode.

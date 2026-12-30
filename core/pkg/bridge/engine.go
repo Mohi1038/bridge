@@ -614,6 +614,19 @@ func (e *Engine) SetBatteryProvider(fn func() (level int, charging bool, ok bool
 // MirroredNotification is re-exported for desktop/CLI consumers.
 type MirroredNotification = server.MirroredNotification
 
+// RelayProbeResult is re-exported for desktop/CLI relay diagnostics.
+type RelayProbeResult = relay.RelayProbeResult
+
+// TestRelayServer checks reachability and TLS 1.3 passthrough mode of a Relay Server URL.
+func (e *Engine) TestRelayServer(ctx context.Context, rawURL string) RelayProbeResult {
+	return relay.ProbeRelay(ctx, rawURL)
+}
+
+// DefaultRelayURL returns any build-time configured default relay URL.
+func DefaultRelayURL() string {
+	return relay.DefaultRelayURL
+}
+
 // ListMirroredNotifications returns recent mirrored Android notifications (newest first).
 func (e *Engine) ListMirroredNotifications() []MirroredNotification {
 	if e.node == nil {

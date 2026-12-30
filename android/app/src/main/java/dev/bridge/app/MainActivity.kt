@@ -2724,6 +2724,10 @@ private fun SettingsModal(
     }
     var relayEnabled by remember { mutableStateOf(settings.remoteRelayEnabled) }
     var relayUrl by remember { mutableStateOf(settings.relayServerUrl) }
+    var testingRelay by remember { mutableStateOf(false) }
+    var relayProbeText by remember { mutableStateOf("") }
+    var relayProbeOk by remember { mutableStateOf(false) }
+    val modalScope = rememberCoroutineScope()
     var themeMode by remember { mutableStateOf(settings.themeMode) }
     var tab by remember { mutableIntStateOf(0) }
     var fingerprintCopied by remember { mutableStateOf(false) }
@@ -2973,12 +2977,70 @@ private fun SettingsModal(
                                             ) {
                                                 OutlinedTextField(
                                                     value = relayUrl,
-                                                    onValueChange = { relayUrl = it },
+                                                    onValueChange = {
+                                                        relayUrl = it
+                                                        relayProbeText = ""
+                                                    },
                                                     label = { Text("Relay Server URL (https://...)") },
                                                     singleLine = true,
                                                     modifier = Modifier.fillMaxWidth(),
                                                     shape = RoundedCornerShape(8.dp),
                                                 )
+                                                OutlinedButton(
+                                                    enabled = !testingRelay && relayUrl.isNotBlank(),
+                                                    onClick = {
+                                                        testingRelay = true
+                                                        relayProbeText = ""
+                                                        modalScope.launch(Dispatchers.IO) {
+                                                            val res = runCatching {
+                                                                val probeClient = okhttp3.OkHttpClient.Builder()
+                                                                    .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                                                                    .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                                                                    .build()
+                                                                val clean = relayUrl.trim().trimEnd('/')
+                                                                val req = okhttp3.Request.Builder().url("$clean/v1/relay/health").get().build()
+                                                                val start = System.currentTimeMillis()
+                                                                probeClient.newCall(req).execute().use { r ->
+                                                                    val ms = (System.currentTimeMillis() - start).coerceAtLeast(0L)
+                                                                    if (!r.isSuccessful) {
+                                                                        false to "HTTP ${r.code} from relay"
+                                                                    } else {
+                                                                        val o = org.json.JSONObject(r.body?.string().orEmpty())
+                                                                        if (o.optString("status") == "ok" && o.optString("mode") == "zero-knowledge-tls13-passthrough") {
+                                                                            true to "Reachable · ${ms}ms · TLS 1.3 Passthrough"
+                                                                        } else {
+                                                                            false to "Unexpected relay response"
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }.getOrElse { err ->
+                                                                false to (err.message ?: "Relay unreachable")
+                                                            }
+                                                            withContext(Dispatchers.Main) {
+                                                                relayProbeOk = res.first
+                                                                relayProbeText = res.second
+                                                                testingRelay = false
+                                                            }
+                                                        }
+                                                    },
+                                                    border = BorderStroke(1.dp, BridgeColors.Border),
+                                                    shape = RoundedCornerShape(8.dp),
+                                                ) {
+                                                    Text(
+                                                        if (testingRelay) "Testing…" else "Test Relay",
+                                                        fontSize = 12.sp,
+                                                        color = BridgeColors.TextPrimary,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                    )
+                                                }
+                                                if (relayProbeText.isNotBlank()) {
+                                                    Text(
+                                                        relayProbeText,
+                                                        fontSize = 11.sp,
+                                                        color = if (relayProbeOk) BridgeColors.Success else BridgeColors.Danger,
+                                                    )
+                                                }
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp),

@@ -310,6 +310,15 @@ export interface RelayStatus {
   connectedAt?: number;
 }
 
+export interface RelayProbeResult {
+  url: string;
+  reachable: boolean;
+  latencyMs: number;
+  mode?: string;
+  onlineDevices?: number;
+  error?: string;
+}
+
 export interface ShareFileItem {
   index: number;
   name: string;

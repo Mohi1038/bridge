@@ -17,6 +17,7 @@ import type {
   PairResponse,
   PendingSession,
   QRResult,
+  RelayProbeResult,
   RelayStatus,
   RemoteFolderListing,
   RemoteFolderRoot,
@@ -144,4 +145,5 @@ export const bridgeApi = {
     invoke<{ installed: boolean; label: string }>('GetShellIntegrationStatus'),
   installShellIntegration: () => invoke<void>('InstallShellIntegration'),
   uninstallShellIntegration: () => invoke<void>('UninstallShellIntegration'),
+  testRelayServer: (rawUrl: string) => invoke<RelayProbeResult>('TestRelayServer', rawUrl),
 };

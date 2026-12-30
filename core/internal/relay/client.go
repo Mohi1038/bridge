@@ -21,6 +21,71 @@ import (
 	"github.com/bridge-connect/bridge/core/internal/crypto"
 )
 
+// DefaultRelayURL can be injected at build time via -ldflags
+// "-X github.com/bridge-connect/bridge/core/internal/relay.DefaultRelayURL=https://...".
+var DefaultRelayURL = ""
+
+// RelayProbeResult reports reachability and mode validation for a zero-knowledge relay URL.
+type RelayProbeResult struct {
+	URL           string `json:"url"`
+	Reachable     bool   `json:"reachable"`
+	LatencyMs     int64  `json:"latencyMs"`
+	Mode          string `json:"mode,omitempty"`
+	OnlineDevices int    `json:"onlineDevices,omitempty"`
+	Error         string `json:"error,omitempty"`
+}
+
+// ProbeRelay checks GET <base>/v1/relay/health and validates zero-knowledge TLS passthrough mode.
+func ProbeRelay(ctx context.Context, rawURL string) RelayProbeResult {
+	base := normalizeRelayBaseURL(rawURL)
+	res := RelayProbeResult{URL: base}
+	if base == "" {
+		res.Error = "Enter a valid relay URL (e.g. https://relay.example.com)."
+		return res
+	}
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		res.Error = "Relay URL must start with https:// or http://."
+		return res
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, base+"/v1/relay/health", nil)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	start := time.Now()
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	defer resp.Body.Close()
+	res.LatencyMs = time.Since(start).Milliseconds()
+	if resp.StatusCode >= 300 {
+		res.Error = fmt.Sprintf("HTTP %d from /v1/relay/health", resp.StatusCode)
+		return res
+	}
+	var payload struct {
+		Status        string `json:"status"`
+		Mode          string `json:"mode"`
+		OnlineDevices int    `json:"onlineDevices"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&payload); err != nil {
+		res.Error = "Invalid JSON response from relay health endpoint"
+		return res
+	}
+	res.Mode = payload.Mode
+	res.OnlineDevices = payload.OnlineDevices
+	if payload.Status != "ok" || payload.Mode != "zero-knowledge-tls13-passthrough" {
+		res.Error = fmt.Sprintf("Unexpected relay response (status=%q mode=%q)", payload.Status, payload.Mode)
+		return res
+	}
+	res.Reachable = true
+	return res
+}
+
 // Status describes the live connectivity state of the optional Remote Relay client.
 type Status struct {
 	Enabled     bool   `json:"enabled"`

@@ -7,6 +7,7 @@ import type {
   ConflictPolicy,
   ExtensionConfig,
   LocalIdentityInfo,
+  RelayProbeResult,
   RelayStatus,
   Settings,
   UpdateCheckResult,
@@ -48,6 +49,8 @@ export function SettingsDialog({
   const [extCopied, setExtCopied] = useState(false);
   const [shellStatus, setShellStatus] = useState<{ installed: boolean; label: string } | null>(null);
   const [shellBusy, setShellBusy] = useState(false);
+  const [testingRelay, setTestingRelay] = useState(false);
+  const [relayProbe, setRelayProbe] = useState<RelayProbeResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [updateError, setUpdateError] = useState('');
@@ -371,15 +374,55 @@ export function SettingsDialog({
               />
             </div>
             {form.remoteRelayEnabled && (
-              <div className="space-y-1.5 pt-1">
-                <input
-                  type="url"
-                  value={form.relayServerUrl ?? ''}
-                  onChange={(e) => setForm({ ...form, relayServerUrl: e.target.value })}
-                  placeholder="https://relay.yourdomain.com:8443"
-                  aria-label="Zero-Knowledge Relay Server URL"
-                  className="mono w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]"
-                />
+              <div className="space-y-2 pt-1">
+                <div className="flex gap-2">
+                  <input
+                    type="url"
+                    value={form.relayServerUrl ?? ''}
+                    onChange={(e) => {
+                      setForm({ ...form, relayServerUrl: e.target.value });
+                      setRelayProbe(null);
+                    }}
+                    placeholder="https://relay.yourdomain.com:8443"
+                    aria-label="Zero-Knowledge Relay Server URL"
+                    className="mono flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]"
+                  />
+                  <button
+                    type="button"
+                    disabled={testingRelay || !(form.relayServerUrl ?? '').trim()}
+                    onClick={async () => {
+                      setTestingRelay(true);
+                      setRelayProbe(null);
+                      try {
+                        const res = await bridgeApi.testRelayServer((form.relayServerUrl ?? '').trim());
+                        setRelayProbe(res);
+                      } catch (err) {
+                        setRelayProbe({
+                          url: form.relayServerUrl ?? '',
+                          reachable: false,
+                          latencyMs: 0,
+                          error: err instanceof Error ? err.message : 'Probe failed',
+                        });
+                      } finally {
+                        setTestingRelay(false);
+                      }
+                    }}
+                    className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-50"
+                  >
+                    {testingRelay ? 'Testing…' : 'Test Relay'}
+                  </button>
+                </div>
+                {relayProbe && (
+                  <div
+                    className={`text-[11px] ${
+                      relayProbe.reachable ? 'text-[var(--accent-success)]' : 'text-[var(--accent-danger)]'
+                    }`}
+                  >
+                    {relayProbe.reachable
+                      ? `Reachable · ${relayProbe.latencyMs}ms · TLS 1.3 Passthrough`
+                      : relayProbe.error || 'Relay unreachable'}
+                  </div>
+                )}
                 {relayStatus && (
                   <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
                     <span
@@ -394,6 +437,9 @@ export function SettingsDialog({
                     </span>
                   </div>
                 )}
+                <p className="text-[10.5px] text-[var(--text-secondary)]">
+                  Tip: Direct Tailscale / WireGuard VPN peers connect peer-to-peer with zero relay needed.
+                </p>
               </div>
             )}
           </div>

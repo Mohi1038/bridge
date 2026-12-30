@@ -792,6 +792,14 @@ func (a *App) UninstallShellIntegration() error {
 	return uninstallShellIntegration()
 }
 
+func (a *App) TestRelayServer(rawURL string) (bridge.RelayProbeResult, error) {
+	eng, err := a.requireEngine()
+	if err != nil {
+		return bridge.RelayProbeResult{}, err
+	}
+	return eng.TestRelayServer(a.ctx, rawURL), nil
+}
+
 func (a *App) defaultTargetDevice() (bridge.TrustedDevice, bool) {
 	if a.engine == nil {
 		return bridge.TrustedDevice{}, false
