@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/bridge-connect/bridge/core v0.0.0
 	github.com/getlantern/systray v1.2.2
-	github.com/wailsapp/wails/v2 v2.17.3
+	github.com/wailsapp/wails/v2 v2.17.4
 	gopkg.in/toast.v1 v1.0.0-20180812000517-0a84660828b2
 )
 
