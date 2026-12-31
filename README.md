@@ -68,7 +68,7 @@ If you love **LocalSend** or **KDE Connect** and want more than one-off file dro
 
 **Quick install:**
 - **macOS (Homebrew):** `brew tap Mohi1038/tap && brew install --cask bridge`
-- **Android (Obtainium auto-updates):** import [`docs/bridge-obtainium.json`](docs/bridge-obtainium.json) in [Obtainium](https://github.com/ImranR98/Obtainium)
+- **Android (Obtainium auto-updates):** import [`docs/bridge-obtainium.json`](docs/bridge-obtainium.json) or paste [`https://raw.githubusercontent.com/Mohi1038/bridge/main/docs/bridge-obtainium.json`](https://raw.githubusercontent.com/Mohi1038/bridge/main/docs/bridge-obtainium.json) into [Obtainium](https://github.com/ImranR98/Obtainium)
 - **Headless / Docker (`amd64` + `arm64`):** `ghcr.io/mohi1038/bridge:latest`
 
 The `v0.3.0` release publishes these assets to the [**Releases**](https://github.com/Mohi1038/bridge/releases/latest) page:

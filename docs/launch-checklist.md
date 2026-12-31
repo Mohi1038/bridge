@@ -83,11 +83,12 @@ Importable JSON config is committed at [`docs/bridge-obtainium.json`](bridge-obt
 ```
 
 ### C. Store & Directory Submissions
-- **IzzyOnDroid / F-Droid:** Fastlane metadata, screenshots, and `changelogs/3000.txt` are ready at [`fastlane/metadata/android/en-US/`](../fastlane/metadata/android/en-US/) — submit with the 1-click issue link in [`docs/directory-submissions.md`](directory-submissions.md#1-izzyondroid-android). (Clearly notes `play-services-mlkit-document-scanner` dependency.)
+- **Obtainium (Android Auto-Updates — Active):** Import [`docs/bridge-obtainium.json`](bridge-obtainium.json) or paste `https://raw.githubusercontent.com/Mohi1038/bridge/main/docs/bridge-obtainium.json`. *(IzzyOnDroid is skipped: migrated to Codeberg and disallows AI-assisted code, APKs >30 MB, and Play Services ML Kit.)*
 - **Chrome Web Store (\$5 one-time fee):** Ready-to-paste listing, MV3 permission justifications, and public Privacy Policy URL are in [`docs/chrome-web-store.md`](chrome-web-store.md). Upload `Bridge-v0.3.0-browser-extension.zip`.
-- **WinGet:** Upstream PR open at [`microsoft/winget-pkgs#522972`](https://github.com/microsoft/winget-pkgs/pull/522972) (sign Microsoft's CLA on the PR to unblock validation). Manifests committed in [`packaging/winget/`](../packaging/winget/).
+- **WinGet:** Upstream PR open at [`microsoft/winget-pkgs#522972`](https://github.com/microsoft/winget-pkgs/pull/522972) (CLA signed; waiting on Microsoft's rate-limited validation pipeline). Manifests committed in [`packaging/winget/`](../packaging/winget/).
+- **GitHub Awesome Lists:** PRs open on [`jaywcjlove/awesome-mac#7137`](https://github.com/jaywcjlove/awesome-mac/pull/7137) and [`serhii-londar/open-source-mac-os-apps#3418`](https://github.com/serhii-londar/open-source-mac-os-apps/pull/3418). See [`docs/directory-submissions.md`](directory-submissions.md) for manual human-only notes on `Lissy93/awesome-privacy` and `awesome-selfhosted` (eligible April 2027).
 - **Homebrew Tap Future Updates:** Run [`scripts/update-homebrew-cask.sh`](../scripts/update-homebrew-cask.sh) `vX.Y.Z [--push]` after each new release tag.
-- **AlternativeTo & GitHub Awesome Lists:** Copy-paste entries for AlternativeTo, `awesome-selfhosted`, and `awesome-privacy` are in [`docs/directory-submissions.md`](directory-submissions.md).
+- **AlternativeTo:** Ready-to-paste entry is in [`docs/directory-submissions.md`](directory-submissions.md).
 - **GitHub Repo Settings:** GitHub Discussions and discovery topics are enabled on `Mohi1038/bridge`.
 
 ---
