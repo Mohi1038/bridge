@@ -1,0 +1,5 @@
+- Add Android Notification Mirroring with instant desktop 2FA/OTP auto-copy.
+- Add bidirectional image clipboard sync (PNG/JPEG) and opt-in Auto-Screenshot Sync.
+- Add Direct Share targets for paired devices and streaming multipart Web Share uploads.
+- Speed up transfers with 4-worker parallel streaming chunks and commit-time SHA-256 verification.
+- Add one-time Auto-Accept setup, Battery % / Ring Ping controls, Relay health diagnostics, and redesigned Universal Search.

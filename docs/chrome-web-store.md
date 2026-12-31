@@ -1,6 +1,6 @@
 # Chrome Web Store Submission Kit & Privacy Policy
 
-Ready-to-paste copy, permission justifications, and privacy disclosures for publishing `Bridge-v0.2.2-browser-extension.zip` (Manifest V3) to the Chrome Web Store.
+Ready-to-paste copy, permission justifications, and privacy disclosures for publishing `Bridge-v0.3.0-browser-extension.zip` (Manifest V3) to the Chrome Web Store.
 
 ---
 
@@ -8,7 +8,7 @@ Ready-to-paste copy, permission justifications, and privacy disclosures for publ
 
 - **Title:** `Bridge — One-Click Device Handoff`
 - **Developer Console:** `https://chrome.google.com/webstore/devconsole`
-- **Package File:** `Bridge-v0.2.2-browser-extension.zip` (from [v0.2.2 release](https://github.com/Mohi1038/bridge/releases/tag/v0.2.2))
+- **Package File:** `Bridge-v0.3.0-browser-extension.zip` (from [v0.3.0 release](https://github.com/Mohi1038/bridge/releases/tag/v0.3.0))
 - **Category:** Productivity
 - **Language:** English
 - **Homepage URL:** `https://github.com/Mohi1038/bridge`
