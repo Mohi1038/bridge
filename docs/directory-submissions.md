@@ -19,7 +19,7 @@ Bridge publishes signed release APKs directly on GitHub Releases (`Bridge-v*-and
 
 ## 2. WinGet (`microsoft/winget-pkgs`)
 
-Ready-to-submit `ManifestVersion: 1.6.0` manifests are committed at [`packaging/winget/`](../packaging/winget/):
+Ready-to-submit `ManifestVersion: 1.28.0` manifests are committed at [`packaging/winget/`](../packaging/winget/):
 - `Mohi1038.Bridge.yaml`
 - `Mohi1038.Bridge.installer.yaml` (SHA-256 verified against `v0.3.0`: `1CACBE2F44EBF62C53215643B472B78964347DD4570B81AB0917E50FF3D0BAF0`)
 - `Mohi1038.Bridge.locale.en-US.yaml`
