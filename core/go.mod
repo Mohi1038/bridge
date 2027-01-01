@@ -3,7 +3,7 @@ module github.com/bridge-connect/bridge/core
 go 1.26.0
 
 require (
-	github.com/coder/websocket v1.8.16
+	github.com/coder/websocket v1.8.17
 	github.com/google/uuid v1.6.0
 	github.com/grandcat/zeroconf v1.0.0
 	modernc.org/sqlite v1.64.0
