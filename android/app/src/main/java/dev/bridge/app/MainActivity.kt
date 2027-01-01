@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Notes
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.*
@@ -45,10 +46,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -72,12 +75,14 @@ import dev.bridge.app.transfer.ProtocolValidation
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import dev.bridge.app.ui.BridgeModalDialog
 import dev.bridge.app.ui.FileOpener
 import dev.bridge.app.ui.MobileRemoteBrowseDialog
 import dev.bridge.app.ui.MobileWebShareDialog
 import dev.bridge.app.ui.QrCameraScanner
 import dev.bridge.app.ui.generateQrBitmap
 import dev.bridge.app.ui.theme.BridgeColors
+import dev.bridge.app.ui.theme.BridgeFontMono
 import dev.bridge.app.ui.theme.BridgeTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -103,6 +108,7 @@ class MainActivity : ComponentActivity() {
     private val pendingSharedUrisState = mutableStateOf<List<Uri>>(emptyList())
     private val pendingSharedTextState = mutableStateOf("")
     private val pendingSharedSubjectState = mutableStateOf("")
+    private val pendingDirectTargetIdState = mutableStateOf<String?>(null)
     private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var clipboardManager: ClipboardManager
     private var clipListener: ClipboardManager.OnPrimaryClipChangedListener? = null
@@ -126,6 +132,9 @@ class MainActivity : ComponentActivity() {
                     repo.recordRemoteClipboardHash(entry.content)
                     clipboardManager.setPrimaryClip(ClipData.newPlainText("Bridge", entry.content))
                 }
+            },
+            onPingReceived = { peerName, reason ->
+                runOnUiThread { handleIncomingPing(peerName, reason) }
             },
         )
         server.start()
@@ -163,7 +172,8 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            BridgeTheme {
+            val appSettings by repo.settings.collectAsState()
+            BridgeTheme(themeMode = appSettings.themeMode) {
                 BridgeAppScreen(
                     identity = identity,
                     repo = repo,
@@ -176,6 +186,7 @@ class MainActivity : ComponentActivity() {
                     pendingSharedUris = pendingSharedUrisState.value,
                     pendingSharedText = pendingSharedTextState.value,
                     pendingSharedSubject = pendingSharedSubjectState.value,
+                    pendingDirectTargetId = pendingDirectTargetIdState.value,
                     quickActionRequested = quickActionRequestedState.value,
                     onClearIncomingApproval = { incomingApprovalState.value = null },
                     onClearQuickAction = { quickActionRequestedState.value = false },
@@ -183,6 +194,7 @@ class MainActivity : ComponentActivity() {
                         pendingSharedUrisState.value = emptyList()
                         pendingSharedTextState.value = ""
                         pendingSharedSubjectState.value = ""
+                        pendingDirectTargetIdState.value = null
                     },
                 )
             }
@@ -195,12 +207,37 @@ class MainActivity : ComponentActivity() {
         handleShareIntent(intent)
     }
 
+    private fun handleIncomingPing(peerName: String, reason: String) {
+        BridgeTransferService.notifyAlert(this, "Bridge · Ping from $peerName", "Your phone was pinged ($reason).")
+        runCatching {
+            val uri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
+                ?: android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
+            val ringtone = android.media.RingtoneManager.getRingtone(this, uri)
+            ringtone?.play()
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                runCatching { ringtone?.stop() }
+            }, 5_000L)
+        }
+        runCatching {
+            val effect = android.os.VibrationEffect.createWaveform(longArrayOf(0, 350, 150, 350, 150, 350), -1)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as android.os.VibratorManager
+                vm.defaultVibrator.vibrate(effect)
+            } else {
+                @Suppress("DEPRECATION")
+                val v = getSystemService(Context.VIBRATOR_SERVICE) as android.os.Vibrator
+                v.vibrate(effect)
+            }
+        }
+    }
+
     private fun handleShareIntent(intent: Intent?) {
         if (intent == null) return
         if (intent.action == BridgeQuickTileService.ACTION_QUICK_SEND) {
             quickActionRequestedState.value = true
             return
         }
+        val directTarget = dev.bridge.app.share.DirectShareManager.extractTargetDeviceId(intent)
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -215,10 +252,12 @@ class MainActivity : ComponentActivity() {
                     pendingSharedUrisState.value = listOf(uri)
                     pendingSharedTextState.value = ""
                     pendingSharedSubjectState.value = subject
+                    pendingDirectTargetIdState.value = directTarget
                 } else if (text.isNotBlank()) {
                     pendingSharedUrisState.value = emptyList()
                     pendingSharedTextState.value = text
                     pendingSharedSubjectState.value = subject
+                    pendingDirectTargetIdState.value = directTarget
                 }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
@@ -232,6 +271,7 @@ class MainActivity : ComponentActivity() {
                     pendingSharedUrisState.value = uris
                     pendingSharedTextState.value = ""
                     pendingSharedSubjectState.value = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
+                    pendingDirectTargetIdState.value = directTarget
                 }
             }
         }
@@ -261,6 +301,7 @@ private fun BridgeAppScreen(
     pendingSharedUris: List<Uri>,
     pendingSharedText: String,
     pendingSharedSubject: String,
+    pendingDirectTargetId: String?,
     quickActionRequested: Boolean,
     onClearIncomingApproval: () -> Unit,
     onClearQuickAction: () -> Unit,
@@ -298,6 +339,93 @@ private fun BridgeAppScreen(
     var showHandoffDialog by remember { mutableStateOf(false) }
     var showWebShareDialog by remember { mutableStateOf(false) }
     var showRemoteBrowseDialog by remember { mutableStateOf(false) }
+    var probeTick by remember { mutableIntStateOf(0) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(activeTrusted) {
+        dev.bridge.app.share.DirectShareManager.syncShortcuts(context, activeTrusted)
+    }
+
+    val mediaPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_IMAGES
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+    DisposableEffect(settings.autoSyncScreenshots) {
+        val granted = ContextCompat.checkSelfPermission(context, mediaPermission) == PackageManager.PERMISSION_GRANTED
+        if (!settings.autoSyncScreenshots || !granted) {
+            onDispose { }
+        } else {
+            val obs = dev.bridge.app.sync.ScreenshotObserver(context) { uri, displayName ->
+                val onlineMap = discovery.peers.value.associateBy { it.deviceId }
+                val peers = repo.trustedDevices.value.filter { !it.revoked }
+                val peer = peers.firstOrNull { it.favorite && onlineMap[it.deviceId]?.online == true }
+                    ?: peers.firstOrNull { onlineMap[it.deviceId]?.online == true }
+                    ?: targetDevice
+                    ?: return@ScreenshotObserver
+                scope.launch(Dispatchers.IO) {
+                    runCatching { client.sendFiles(context.contentResolver, listOf(uri), peer) }
+                        .onSuccess {
+                            withContext(Dispatchers.Main) {
+                                snackbarHostState.showSnackbar("Auto-sent $displayName to ${peer.name}")
+                            }
+                        }
+                }
+            }
+            obs.start()
+            onDispose { obs.stop() }
+        }
+    }
+
+    LaunchedEffect(pendingDirectTargetId, pendingSharedUris, pendingSharedText, activeTrusted) {
+        val targetId = pendingDirectTargetId ?: return@LaunchedEffect
+        val peer = activeTrusted.firstOrNull { it.deviceId == targetId } ?: return@LaunchedEffect
+        if (pendingSharedUris.isEmpty() && pendingSharedText.isBlank()) return@LaunchedEffect
+        val urisToSend = pendingSharedUris.toList()
+        val textToSend = pendingSharedText
+        selectedDeviceId = peer.deviceId
+        onClearPendingShare()
+        activeTab = 2
+        snackbarHostState.showSnackbar("Sending to ${peer.name}…")
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                if (urisToSend.isNotEmpty()) {
+                    client.sendFiles(context.contentResolver, urisToSend, peer)
+                } else {
+                    client.sendText(textToSend, peer)
+                }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    statusBanner = err.message ?: "Direct Share failed"
+                }
+            }
+        }
+    }
+    val showToast: (String) -> Unit = { msg ->
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+        }
+    }
+
+    // Direct TLS-verified /v1/health presence fallback so paired desktops stay Online even when mDNS misses.
+    LaunchedEffect(activeTrusted, probeTick) {
+        if (activeTrusted.isEmpty()) return@LaunchedEffect
+        while (true) {
+            withContext(Dispatchers.IO) {
+                activeTrusted.forEach { dev ->
+                    if (dev.lastIp.isBlank() || dev.port <= 0) return@forEach
+                    val probed = client.probePeerInfo(dev.lastIp, dev.port, dev.deviceId)
+                    if (probed != null) {
+                        discovery.recordProbedPeer(probed.copy(name = dev.name, os = dev.os))
+                    } else {
+                        discovery.markProbedPeerOffline(dev.deviceId)
+                    }
+                }
+            }
+            kotlinx.coroutines.delay(15_000L)
+        }
+    }
 
     val pushCurrentClipboard: () -> Unit = {
         val peer = targetDevice
@@ -439,6 +567,23 @@ private fun BridgeAppScreen(
 
     Scaffold(
         containerColor = BridgeColors.Background,
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                Surface(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = BridgeColors.Elevated,
+                    border = BorderStroke(1.dp, BridgeColors.Border),
+                ) {
+                    Text(
+                        text = data.visuals.message,
+                        color = BridgeColors.TextPrimary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    )
+                }
+            }
+        },
         bottomBar = {
             NavigationBar(containerColor = BridgeColors.Surface, tonalElevation = 0.dp) {
                 tabs.forEachIndexed { idx, (label, icon) ->
@@ -614,6 +759,10 @@ private fun BridgeAppScreen(
                         }
                     },
                     onDismissShared = onClearPendingShare,
+                    onRefreshPeers = {
+                        probeTick += 1
+                        showToast("Refreshing device status…")
+                    },
                     onPairDiscovered = { peer ->
                         pairPrefillAddr = "${peer.host}:${peer.port}"
                         showPairDialog = true
@@ -625,16 +774,33 @@ private fun BridgeAppScreen(
                     detectEntities = { it -> repo.detectLocalEntities(it.title, it.body, it.kind) },
                     onCreateNote = { title, body, tags ->
                         repo.createLocalInboxNote(title, body, tags, settings.deviceName)
+                        showToast("Note saved to Inbox")
                     },
-                    onTogglePin = { item -> repo.toggleInboxPin(item.id, !item.pinned) },
-                    onToggleArchive = { item -> repo.setInboxArchived(item.id, !item.archived) },
+                    onTogglePin = { item ->
+                        repo.toggleInboxPin(item.id, !item.pinned)
+                        showToast(if (!item.pinned) "Pinned" else "Unpinned")
+                    },
+                    onToggleArchive = { item ->
+                        repo.setInboxArchived(item.id, !item.archived)
+                        showToast(if (!item.archived) "Archived" else "Moved back to Inbox")
+                    },
                     onUpdateTags = { item, tags -> repo.updateInboxTags(item.id, tags) },
-                    onTrash = { item -> repo.trashInboxItem(item.id) },
-                    onRestore = { item -> repo.restoreInboxItem(item.id) },
-                    onEmptyTrash = { repo.emptyInboxTrash() },
+                    onTrash = { item ->
+                        repo.trashInboxItem(item.id)
+                        showToast("Moved to Trash")
+                    },
+                    onRestore = { item ->
+                        repo.restoreInboxItem(item.id)
+                        showToast("Restored to Inbox")
+                    },
+                    onEmptyTrash = {
+                        repo.emptyInboxTrash()
+                        showToast("Trash emptied")
+                    },
                     onCopy = { text ->
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         cm.setPrimaryClip(ClipData.newPlainText("Bridge", text))
+                        showToast("Copied to clipboard")
                     },
                     onOpenUrl = { url ->
                         val parsed = runCatching { Uri.parse(url.trim()) }.getOrNull()
@@ -645,6 +811,14 @@ private fun BridgeAppScreen(
                     onOpenLocalFile = { ref, nameHint ->
                         FileOpener.openLocalReference(context, ref, nameHint)
                             .onFailure { err -> statusBanner = err.message ?: "Unable to open file" }
+                    },
+                    onShareLocalFile = { ref, nameHint ->
+                        FileOpener.shareLocalReference(context, ref, nameHint)
+                            .onFailure { err -> statusBanner = err.message ?: "Unable to share file" }
+                    },
+                    onShareText = { text, title ->
+                        FileOpener.shareText(context, text, title)
+                            .onFailure { err -> statusBanner = err.message ?: "Unable to share text" }
                     },
                 )
                 2 -> TransfersSection(
@@ -693,6 +867,28 @@ private fun BridgeAppScreen(
                                 .onFailure { err -> withContext(Dispatchers.Main) { statusBanner = err.message ?: "Blocked" } }
                         }
                     },
+                    onPushCopiedImage = {
+                        val peer = targetDevice ?: return@ClipboardSection
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val clipUri = cm.primaryClip?.getItemAt(0)?.uri
+                        if (clipUri == null) {
+                            statusBanner = "No image found on clipboard."
+                        } else {
+                            scope.launch(Dispatchers.IO) {
+                                runCatching {
+                                    val mime = context.contentResolver.getType(clipUri).orEmpty().ifBlank { "image/png" }
+                                    val bytes = context.contentResolver.openInputStream(clipUri)?.use { it.readBytes() }
+                                        ?: error("Cannot read copied image")
+                                    val ext = if (mime.contains("jpeg") || mime.contains("jpg")) ".jpg" else ".png"
+                                    client.pushClipboardImage(peer, bytes, mime, "clipboard-${System.currentTimeMillis()}$ext")
+                                }.onSuccess {
+                                    withContext(Dispatchers.Main) { showToast("Image pushed to ${peer.name}") }
+                                }.onFailure { err ->
+                                    withContext(Dispatchers.Main) { statusBanner = err.message ?: "Image push failed" }
+                                }
+                            }
+                        }
+                    },
                     onCopy = { text ->
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         cm.setPrimaryClip(ClipData.newPlainText("Bridge", text))
@@ -707,6 +903,17 @@ private fun BridgeAppScreen(
                     onRejectPending = { repo.rejectPendingPair(it) },
                     onUpdateDevice = { repo.upsertTrustedDevice(it) },
                     onRevoke = { repo.revokeDevice(it) },
+                    onPingDevice = { dev ->
+                        scope.launch(Dispatchers.IO) {
+                            runCatching { client.pingPeer(dev, "ring") }
+                                .onSuccess {
+                                    withContext(Dispatchers.Main) { showToast("Pinged ${dev.name}") }
+                                }
+                                .onFailure { err ->
+                                    withContext(Dispatchers.Main) { showToast(err.message ?: "Ping failed") }
+                                }
+                        }
+                    },
                     onPairPeer = { peer ->
                         pairPrefillAddr = "${peer.host}:${peer.port}"
                         showPairDialog = true
@@ -717,37 +924,43 @@ private fun BridgeAppScreen(
     }
 
     if (quickActionRequested) {
-        AlertDialog(
-            onDismissRequest = onClearQuickAction,
-            containerColor = BridgeColors.Surface,
-            title = { Text("Quick Send", color = BridgeColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-            text = { Text("Choose an action for your paired device.", color = BridgeColors.TextSecondary, fontSize = 13.sp) },
-            confirmButton = {
-                TextButton(
+        BridgeModalDialog(
+            title = "Quick Send",
+            subtitle = "Choose an action for your paired device",
+            onDismiss = onClearQuickAction,
+            footer = {
+                TextButton(onClick = onClearQuickAction) {
+                    Text("Cancel", color = BridgeColors.TextSecondary)
+                }
+                OutlinedButton(
+                    onClick = {
+                        onClearQuickAction()
+                        startDocumentScan()
+                    },
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, BridgeColors.Border),
+                ) {
+                    Text("Scan to Mac", color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
+                }
+                Button(
                     onClick = {
                         onClearQuickAction()
                         pushCurrentClipboard()
                     },
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background),
                 ) {
-                    Text("Push Clipboard", color = BridgeColors.TextPrimary)
+                    Text("Push Clipboard", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 }
             },
-            dismissButton = {
-                Row {
-                    TextButton(
-                        onClick = {
-                            onClearQuickAction()
-                            startDocumentScan()
-                        },
-                    ) {
-                        Text("Scan to Mac", color = BridgeColors.TextPrimary)
-                    }
-                    TextButton(onClick = onClearQuickAction) {
-                        Text("Cancel", color = BridgeColors.TextSecondary)
-                    }
-                }
-            },
-        )
+        ) {
+            Text(
+                "Send your current clipboard text or launch the offline OCR document scanner straight to your paired computer.",
+                color = BridgeColors.TextSecondary,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+            )
+        }
     }
 
     if (showPairDialog) {
@@ -758,9 +971,19 @@ private fun BridgeAppScreen(
             settings = settings,
             prefillAddr = pairPrefillAddr,
             onDismiss = { showPairDialog = false },
-            onPaired = { dev, sas ->
-                selectedDeviceId = dev.deviceId
+            onPaired = { dev, _, autoAccept ->
+                val finalDev = if (autoAccept && !dev.autoAccept) {
+                    dev.copy(autoAccept = true).also { repo.upsertTrustedDevice(it) }
+                } else {
+                    dev
+                }
+                selectedDeviceId = finalDev.deviceId
                 statusBanner = ""
+                if (autoAccept) {
+                    showToast("Paired with ${finalDev.name} (auto-accept on)")
+                } else {
+                    showToast("Paired with ${finalDev.name}")
+                }
             },
         )
     }
@@ -795,6 +1018,7 @@ private fun BridgeAppScreen(
             onSave = { next ->
                 repo.updateSettings(next)
                 relayManager.configure(next.remoteRelayEnabled, next.relayServerUrl)
+                showToast("Settings saved")
             },
         )
     }
@@ -802,7 +1026,14 @@ private fun BridgeAppScreen(
     if (incomingApproval != null) {
         IncomingApprovalModal(
             transfer = incomingApproval,
-            onRespond = { accept, chosenPolicy ->
+            onRespond = { accept, chosenPolicy, alwaysAccept ->
+                if (accept && alwaysAccept) {
+                    val dev = trustedDevices.firstOrNull { it.deviceId == incomingApproval.peerDeviceId }
+                    if (dev != null && !dev.autoAccept) {
+                        repo.upsertTrustedDevice(dev.copy(autoAccept = true))
+                        showToast("Auto-accept enabled for ${dev.name}")
+                    }
+                }
                 val updated = incomingApproval.copy(
                     status = if (accept) "in_progress" else "rejected",
                     conflictPolicy = chosenPolicy,
@@ -896,6 +1127,7 @@ private fun HomeSection(
     onSendShared: () -> Unit,
     onSaveSharedToInbox: () -> Unit,
     onDismissShared: () -> Unit,
+    onRefreshPeers: () -> Unit,
     onPairDiscovered: (DiscoveredDevice) -> Unit,
 ) {
     val onlineMap = remember(discovered) { discovered.associateBy { it.deviceId } }
@@ -965,14 +1197,31 @@ private fun HomeSection(
             }
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(if (onlineCount > 0) BridgeColors.Success else BridgeColors.TextSecondary),
-            )
-            Text("YOUR DEVICES · $onlineCount connected", fontSize = 11.sp, letterSpacing = 0.8.sp, color = BridgeColors.TextSecondary)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (onlineCount > 0) BridgeColors.Success else BridgeColors.TextSecondary),
+                )
+                Text("YOUR DEVICES · $onlineCount connected", fontSize = 11.sp, letterSpacing = 0.8.sp, color = BridgeColors.TextSecondary)
+            }
+            IconButton(
+                onClick = onRefreshPeers,
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    Icons.Outlined.Refresh,
+                    contentDescription = "Refresh device status",
+                    tint = BridgeColors.TextSecondary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
 
         if (trusted.isEmpty() && unpaired.isEmpty()) {
@@ -1013,7 +1262,11 @@ private fun HomeSection(
                                 relayReady -> "Relay Ready"
                                 else -> "Saved"
                             }
-                            Text("${if (online) "Online ($pathLabel)" else pathLabel} · ${dev.os} · ${dev.lastIp.ifBlank { "relay" }}", fontSize = 11.sp, color = BridgeColors.TextSecondary)
+                            val livePeer = onlineMap[dev.deviceId]
+                            val batteryLabel = livePeer?.batteryLevel?.let { lvl ->
+                                " · $lvl%${if (livePeer.charging == true) " ⚡" else ""}"
+                            }.orEmpty()
+                            Text("${if (online) "Online ($pathLabel)" else pathLabel} · ${dev.os} · ${dev.lastIp.ifBlank { "relay" }}$batteryLabel", fontSize = 11.sp, color = BridgeColors.TextSecondary)
                         }
                         Text(
                             if (isSelected) "Selected" else "Select",
@@ -1156,7 +1409,7 @@ private fun HomeSection(
                             Text(h.direction.uppercase(), fontSize = 10.sp, color = if (h.direction == "receive") BridgeColors.Success else BridgeColors.TextSecondary)
                         }
                         if (h.url.isNotBlank()) {
-                            Text(h.url, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = BridgeColors.TextSecondary, maxLines = 1)
+                            Text(h.url, fontFamily = BridgeFontMono, fontSize = 11.sp, color = BridgeColors.TextSecondary, maxLines = 1)
                         }
                         if (h.note.isNotBlank()) {
                             Text(h.note, fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 2)
@@ -1190,7 +1443,7 @@ private fun HomeSection(
 
         Text(
             "Private by design · No cloud required · ${identity.shortFingerprint()}",
-            fontFamily = FontFamily.Monospace,
+            fontFamily = BridgeFontMono,
             fontSize = 11.sp,
             color = BridgeColors.TextSecondary,
         )
@@ -1213,6 +1466,8 @@ private fun InboxSection(
     onCopy: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onOpenLocalFile: (String, String) -> Unit,
+    onShareLocalFile: (String, String) -> Unit,
+    onShareText: (String, String) -> Unit,
 ) {
     var viewMode by remember { mutableStateOf("all") }
     var query by remember { mutableStateOf("") }
@@ -1312,6 +1567,24 @@ private fun InboxSection(
                         }
                         add(fmt.format(Date(item.updatedAt)))
                     }
+                    val ctx = LocalContext.current
+                    val thumbnail by produceState<ImageBitmap?>(initialValue = null, item.localPath) {
+                        value = if (item.localPath.isNotBlank()) {
+                            withContext(Dispatchers.IO) {
+                                FileOpener.loadThumbnailBitmap(ctx, item.localPath, item.title)?.asImageBitmap()
+                            }
+                        } else {
+                            null
+                        }
+                    }
+                    val badgeIcon = when {
+                        item.title.endsWith(".pdf", ignoreCase = true) || item.relPath.endsWith(".pdf", ignoreCase = true) -> Icons.Outlined.PictureAsPdf
+                        item.kind == "image" -> Icons.Outlined.Image
+                        item.kind == "url" || isHttpUrl -> Icons.Outlined.Link
+                        item.kind == "clipboard" -> Icons.Outlined.ContentCopy
+                        item.localPath.isNotBlank() -> Icons.Outlined.Description
+                        else -> Icons.AutoMirrored.Outlined.Notes
+                    }
                     Surface(
                         onClick = { selectedItem = item },
                         color = BridgeColors.Surface,
@@ -1319,50 +1592,86 @@ private fun InboxSection(
                         border = BorderStroke(1.dp, BridgeColors.Border),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.Top,
                             ) {
-                                Text(
-                                    item.title,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = BridgeColors.TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
-                                )
-                                if (item.pinned) {
-                                    Text("PINNED", fontSize = 10.sp, fontWeight = FontWeight.Medium, color = BridgeColors.Warning)
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = BridgeColors.Elevated,
+                                    border = BorderStroke(1.dp, BridgeColors.Border),
+                                    modifier = Modifier.size(40.dp),
+                                ) {
+                                    val thumb = thumbnail
+                                    if (thumb != null) {
+                                        Image(
+                                            bitmap = thumb,
+                                            contentDescription = item.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                badgeIcon,
+                                                contentDescription = null,
+                                                tint = BridgeColors.TextSecondary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
                                 }
-                            }
-                            Text(
-                                metaParts.joinToString(" · "),
-                                fontSize = 11.sp,
-                                color = BridgeColors.TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (trimmedBody.isNotEmpty()) {
-                                Text(
-                                    trimmedBody,
-                                    fontSize = 12.sp,
-                                    color = BridgeColors.TextSecondary,
-                                    lineHeight = 16.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (item.tags.isNotEmpty()) {
-                                Text(
-                                    item.tags.joinToString(" ") { "#$it" },
-                                    fontSize = 10.sp,
-                                    color = BridgeColors.Success,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            item.title,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = BridgeColors.TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                        )
+                                        if (item.pinned) {
+                                            Text("PINNED", fontSize = 10.sp, fontWeight = FontWeight.Medium, color = BridgeColors.Warning)
+                                        }
+                                    }
+                                    Text(
+                                        metaParts.joinToString(" · "),
+                                        fontSize = 11.sp,
+                                        color = BridgeColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (trimmedBody.isNotEmpty()) {
+                                        Text(
+                                            trimmedBody,
+                                            fontSize = 12.sp,
+                                            color = BridgeColors.TextSecondary,
+                                            lineHeight = 16.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (item.tags.isNotEmpty()) {
+                                        Text(
+                                            item.tags.joinToString(" ") { "#$it" },
+                                            fontSize = 10.sp,
+                                            color = BridgeColors.Success,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                             }
                             if (item.localPath.isNotBlank() || trimmedBody.isNotEmpty()) {
                                 Row(
@@ -1371,6 +1680,17 @@ private fun InboxSection(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     if (item.localPath.isNotBlank()) {
+                                        OutlinedButton(
+                                            onClick = { onShareLocalFile(item.localPath, item.title) },
+                                            shape = RoundedCornerShape(6.dp),
+                                            border = BorderStroke(1.dp, BridgeColors.Border),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(32.dp),
+                                        ) {
+                                            Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(13.dp), tint = BridgeColors.TextPrimary)
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Share", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
+                                        }
                                         OutlinedButton(
                                             onClick = { onOpenLocalFile(item.localPath, item.title) },
                                             shape = RoundedCornerShape(6.dp),
@@ -1383,6 +1703,17 @@ private fun InboxSection(
                                             Text("Open", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
                                         }
                                     } else if (isHttpUrl) {
+                                        OutlinedButton(
+                                            onClick = { onShareText(trimmedBody, item.title) },
+                                            shape = RoundedCornerShape(6.dp),
+                                            border = BorderStroke(1.dp, BridgeColors.Border),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(32.dp),
+                                        ) {
+                                            Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(13.dp), tint = BridgeColors.TextPrimary)
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Share", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
+                                        }
                                         OutlinedButton(
                                             onClick = { onCopy(trimmedBody) },
                                             shape = RoundedCornerShape(6.dp),
@@ -1404,6 +1735,17 @@ private fun InboxSection(
                                             Text("Open", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
                                         }
                                     } else {
+                                        OutlinedButton(
+                                            onClick = { onShareText(item.body, item.title) },
+                                            shape = RoundedCornerShape(6.dp),
+                                            border = BorderStroke(1.dp, BridgeColors.Border),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(32.dp),
+                                        ) {
+                                            Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(13.dp), tint = BridgeColors.TextPrimary)
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Share", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
+                                        }
                                         OutlinedButton(
                                             onClick = { onCopy(item.body) },
                                             shape = RoundedCornerShape(6.dp),
@@ -1438,18 +1780,12 @@ private fun InboxSection(
         var title by remember { mutableStateOf("") }
         var body by remember { mutableStateOf("") }
         var tagsRaw by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showNewNote = false },
-            containerColor = BridgeColors.Surface,
-            title = { Text("New Inbox Note", color = BridgeColors.TextPrimary, fontSize = 16.sp) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title (optional)") }, singleLine = true)
-                    OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("Note or URL") }, minLines = 3)
-                    OutlinedTextField(value = tagsRaw, onValueChange = { tagsRaw = it }, label = { Text("Tags (comma separated)") }, singleLine = true)
-                }
-            },
-            confirmButton = {
+        BridgeModalDialog(
+            title = "New Inbox Note",
+            subtitle = "Saved locally and indexed for Universal Search",
+            onDismiss = { showNewNote = false },
+            footer = {
+                TextButton(onClick = { showNewNote = false }) { Text("Cancel", color = BridgeColors.TextSecondary) }
                 Button(
                     onClick = {
                         if (body.isNotBlank() || title.isNotBlank()) {
@@ -1457,134 +1793,148 @@ private fun InboxSection(
                             showNewNote = false
                         }
                     },
+                    shape = RoundedCornerShape(8.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background),
-                ) { Text("Save") }
+                ) { Text("Save", fontWeight = FontWeight.SemiBold) }
             },
-            dismissButton = {
-                TextButton(onClick = { showNewNote = false }) { Text("Cancel", color = BridgeColors.TextSecondary) }
-            },
-        )
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
+                OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("Note or URL") }, minLines = 3, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
+                OutlinedTextField(value = tagsRaw, onValueChange = { tagsRaw = it }, label = { Text("Tags (comma separated)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
+            }
+        }
     }
 
     selectedItem?.let { current ->
         val latest = items.firstOrNull { it.id == current.id } ?: current
         var tagInput by remember(latest.id, latest.tags) { mutableStateOf(latest.tags.joinToString(", ")) }
-        AlertDialog(
-            onDismissRequest = { selectedItem = null },
-            containerColor = BridgeColors.Surface,
-            title = { Text(latest.title, color = BridgeColors.TextPrimary, fontSize = 15.sp) },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("${latest.kind.uppercase()} · ${latest.sourceDeviceName.ifBlank { deviceName }}", fontSize = 11.sp, color = BridgeColors.TextSecondary)
-                    if (latest.localPath.isNotBlank()) {
-                        Surface(color = BridgeColors.Background, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, BridgeColors.Border), modifier = Modifier.fillMaxWidth()) {
-                            Text("Saved: ${latest.localPath} (${formatBytes(latest.sizeBytes)})", fontSize = 11.sp, color = BridgeColors.TextPrimary, modifier = Modifier.padding(10.dp))
-                        }
-                    }
-                    if (latest.body.isNotBlank()) {
-                        if (latest.localPath.isNotBlank()) {
-                            Text("RECOGNISED TEXT (OCR)", fontSize = 10.sp, letterSpacing = 0.6.sp, color = BridgeColors.TextSecondary)
-                        }
-                        Surface(color = BridgeColors.Background, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, BridgeColors.Border), modifier = Modifier.fillMaxWidth()) {
-                            Text(latest.body, fontSize = 12.sp, color = BridgeColors.TextPrimary, modifier = Modifier.padding(10.dp))
-                        }
-                    }
-                    val detected = remember(latest.id, latest.body) { detectEntities(latest) }
-                    val newTags = detected.suggestedTags.filter { it !in latest.tags }
-                    if (detected.emails.isNotEmpty() || detected.phones.isNotEmpty() || detected.dates.isNotEmpty() || newTags.isNotEmpty()) {
-                        Text("DETECTED LOCALLY", fontSize = 10.sp, letterSpacing = 0.6.sp, color = BridgeColors.TextSecondary)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            detected.emails.forEach { em ->
-                                Surface(onClick = { onCopy(em) }, color = BridgeColors.Background, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, BridgeColors.Border)) {
-                                    Text(em, fontSize = 10.sp, color = BridgeColors.TextPrimary, modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp))
-                                }
-                            }
-                            detected.phones.forEach { ph ->
-                                Surface(onClick = { onCopy(ph) }, color = BridgeColors.Background, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, BridgeColors.Border)) {
-                                    Text(ph, fontSize = 10.sp, color = BridgeColors.TextPrimary, modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp))
-                                }
-                            }
-                            newTags.forEach { tag ->
-                                Surface(
-                                    onClick = {
-                                        onUpdateTags(latest, latest.tags + tag)
-                                        tagInput = (latest.tags + tag).joinToString(", ")
-                                    },
-                                    color = BridgeColors.Background,
-                                    shape = RoundedCornerShape(6.dp),
-                                    border = BorderStroke(1.dp, BridgeColors.Success.copy(alpha = 0.6f)),
-                                ) {
-                                    Text("+ #$tag", fontSize = 10.sp, color = BridgeColors.Success, modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp))
-                                }
-                            }
-                        }
-                    }
-                    OutlinedTextField(
-                        value = tagInput,
-                        onValueChange = { tagInput = it },
-                        label = { Text("Tags (comma separated)") },
-                        singleLine = true,
-                    )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(
-                            onClick = { onCopy(latest.body.ifBlank { latest.localPath.ifBlank { latest.title } }) },
-                            shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(1.dp, BridgeColors.Border),
-                        ) { Text("Copy", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
-                        if (latest.localPath.isNotBlank()) {
-                            OutlinedButton(
-                                onClick = { onOpenLocalFile(latest.localPath, latest.title) },
-                                shape = RoundedCornerShape(6.dp),
-                                border = BorderStroke(1.dp, BridgeColors.Border),
-                            ) { Text("Open File", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
-                        }
-                        val trimmedLatestBody = latest.body.trim()
-                        if (trimmedLatestBody.startsWith("http://") || trimmedLatestBody.startsWith("https://")) {
-                            OutlinedButton(
-                                onClick = { onOpenUrl(trimmedLatestBody) },
-                                shape = RoundedCornerShape(6.dp),
-                                border = BorderStroke(1.dp, BridgeColors.Border),
-                            ) { Text("Open Link", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
-                        }
-                        if (latest.deletedAt == 0L) {
-                            OutlinedButton(
-                                onClick = { onTogglePin(latest) },
-                                shape = RoundedCornerShape(6.dp),
-                                border = BorderStroke(1.dp, BridgeColors.Border),
-                            ) { Text(if (latest.pinned) "Unpin" else "Pin", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
-                            OutlinedButton(
-                                onClick = { onToggleArchive(latest); selectedItem = null },
-                                shape = RoundedCornerShape(6.dp),
-                                border = BorderStroke(1.dp, BridgeColors.Border),
-                            ) { Text(if (latest.archived) "Unarchive" else "Archive", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
-                            OutlinedButton(
-                                onClick = { onTrash(latest); selectedItem = null },
-                                shape = RoundedCornerShape(6.dp),
-                                border = BorderStroke(1.dp, BridgeColors.Danger.copy(alpha = 0.6f)),
-                            ) { Text("Trash", fontSize = 11.sp, color = BridgeColors.Danger, maxLines = 1, softWrap = false) }
-                        } else {
-                            OutlinedButton(
-                                onClick = { onRestore(latest); selectedItem = null },
-                                shape = RoundedCornerShape(6.dp),
-                                border = BorderStroke(1.dp, BridgeColors.Border),
-                            ) { Text("Restore", fontSize = 11.sp, color = BridgeColors.Success, maxLines = 1, softWrap = false) }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
+        BridgeModalDialog(
+            title = latest.title,
+            subtitle = "${latest.kind.uppercase()} · ${latest.sourceDeviceName.ifBlank { deviceName }}",
+            onDismiss = { selectedItem = null },
+            footer = {
+                TextButton(onClick = { selectedItem = null }) { Text("Close", color = BridgeColors.TextSecondary) }
                 Button(
                     onClick = {
                         onUpdateTags(latest, tagInput.split(',').map { it.trim() }.filter { it.isNotBlank() })
                         selectedItem = null
                     },
+                    shape = RoundedCornerShape(8.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background),
-                ) { Text("Done") }
+                ) { Text("Done", fontWeight = FontWeight.SemiBold) }
             },
-            dismissButton = {
-                TextButton(onClick = { selectedItem = null }) { Text("Close", color = BridgeColors.TextSecondary) }
-            },
-        )
+        ) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (latest.localPath.isNotBlank()) {
+                    Surface(color = BridgeColors.Background, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, BridgeColors.Border), modifier = Modifier.fillMaxWidth()) {
+                        Text("Saved: ${latest.localPath} (${formatBytes(latest.sizeBytes)})", fontSize = 11.sp, color = BridgeColors.TextPrimary, modifier = Modifier.padding(10.dp))
+                    }
+                }
+                if (latest.body.isNotBlank()) {
+                    if (latest.localPath.isNotBlank()) {
+                        SettingsSectionLabel("Recognised Text (OCR)")
+                    }
+                    Surface(color = BridgeColors.Background, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, BridgeColors.Border), modifier = Modifier.fillMaxWidth()) {
+                        Text(latest.body, fontSize = 12.sp, color = BridgeColors.TextPrimary, lineHeight = 18.sp, modifier = Modifier.padding(12.dp))
+                    }
+                }
+                val detected = remember(latest.id, latest.body) { detectEntities(latest) }
+                val newTags = detected.suggestedTags.filter { it !in latest.tags }
+                if (detected.emails.isNotEmpty() || detected.phones.isNotEmpty() || detected.dates.isNotEmpty() || newTags.isNotEmpty()) {
+                    SettingsSectionLabel("Detected Locally")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        detected.emails.forEach { em ->
+                            Surface(onClick = { onCopy(em) }, color = BridgeColors.Background, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, BridgeColors.Border)) {
+                                Text(em, fontSize = 10.sp, color = BridgeColors.TextPrimary, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                            }
+                        }
+                        detected.phones.forEach { ph ->
+                            Surface(onClick = { onCopy(ph) }, color = BridgeColors.Background, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, BridgeColors.Border)) {
+                                Text(ph, fontSize = 10.sp, color = BridgeColors.TextPrimary, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                            }
+                        }
+                        newTags.forEach { tag ->
+                            Surface(
+                                onClick = {
+                                    onUpdateTags(latest, latest.tags + tag)
+                                    tagInput = (latest.tags + tag).joinToString(", ")
+                                },
+                                color = BridgeColors.Background,
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, BridgeColors.Success.copy(alpha = 0.6f)),
+                            ) {
+                                Text("+ #$tag", fontSize = 10.sp, color = BridgeColors.Success, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                            }
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = tagInput,
+                    onValueChange = { tagInput = it },
+                    label = { Text("Tags (comma separated)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        onClick = { onCopy(latest.body.ifBlank { latest.localPath.ifBlank { latest.title } }) },
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, BridgeColors.Border),
+                    ) { Text("Copy", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
+                    if (latest.localPath.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = { onOpenLocalFile(latest.localPath, latest.title) },
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, BridgeColors.Border),
+                        ) { Text("Open File", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
+                        OutlinedButton(
+                            onClick = { onShareLocalFile(latest.localPath, latest.title) },
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, BridgeColors.Border),
+                        ) { Text("Share", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
+                    } else if (latest.body.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = { onShareText(latest.body, latest.title) },
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, BridgeColors.Border),
+                        ) { Text("Share", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
+                    }
+                    val trimmedLatestBody = latest.body.trim()
+                    if (trimmedLatestBody.startsWith("http://") || trimmedLatestBody.startsWith("https://")) {
+                        OutlinedButton(
+                            onClick = { onOpenUrl(trimmedLatestBody) },
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, BridgeColors.Border),
+                        ) { Text("Open Link", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
+                    }
+                    if (latest.deletedAt == 0L) {
+                        OutlinedButton(
+                            onClick = { onTogglePin(latest) },
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, BridgeColors.Border),
+                        ) { Text(if (latest.pinned) "Unpin" else "Pin", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
+                        OutlinedButton(
+                            onClick = { onToggleArchive(latest); selectedItem = null },
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, BridgeColors.Border),
+                        ) { Text(if (latest.archived) "Unarchive" else "Archive", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false) }
+                        OutlinedButton(
+                            onClick = { onTrash(latest); selectedItem = null },
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, BridgeColors.Danger.copy(alpha = 0.6f)),
+                        ) { Text("Trash", fontSize = 11.sp, color = BridgeColors.Danger, maxLines = 1, softWrap = false) }
+                    } else {
+                        OutlinedButton(
+                            onClick = { onRestore(latest); selectedItem = null },
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, BridgeColors.Border),
+                        ) { Text("Restore", fontSize = 11.sp, color = BridgeColors.Success, maxLines = 1, softWrap = false) }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1786,7 +2136,7 @@ private fun TransfersSection(
                                                 ) {
                                                     Text(
                                                         text = trimmedText.take(600),
-                                                        fontFamily = FontFamily.Monospace,
+                                                        fontFamily = BridgeFontMono,
                                                         fontSize = 11.sp,
                                                         color = BridgeColors.TextPrimary,
                                                         maxLines = 6,
@@ -1834,8 +2184,17 @@ private fun ClipboardSection(
     items: List<ClipboardItem>,
     onTogglePause: () -> Unit,
     onPush: (String) -> Unit,
+    onPushCopiedImage: () -> Unit,
     onCopy: (String) -> Unit,
 ) {
+    val context = LocalContext.current
+    val hasCopiedImage = remember(items.size, clipboardEnabled) {
+        runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val uri = cm.primaryClip?.getItemAt(0)?.uri ?: return@runCatching false
+            context.contentResolver.getType(uri)?.startsWith("image/") == true
+        }.getOrDefault(false)
+    }
     var draft by remember { mutableStateOf("") }
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1855,18 +2214,32 @@ private fun ClipboardSection(
             modifier = Modifier.fillMaxWidth(),
             minLines = 2,
         )
-        Button(
-            onClick = {
-                if (draft.isNotBlank()) {
-                    onPush(draft)
-                    draft = ""
-                }
-            },
-            enabled = target != null && draft.isNotBlank(),
-            colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background),
-            modifier = Modifier.align(Alignment.End),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Push Privately", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            if (hasCopiedImage) {
+                OutlinedButton(
+                    onClick = onPushCopiedImage,
+                    enabled = target != null,
+                    border = BorderStroke(1.dp, BridgeColors.Border),
+                ) {
+                    Text("Send Copied Image", fontSize = 12.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
+                }
+            }
+            Button(
+                onClick = {
+                    if (draft.isNotBlank()) {
+                        onPush(draft)
+                        draft = ""
+                    }
+                },
+                enabled = target != null && draft.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background),
+            ) {
+                Text("Push Privately", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+            }
         }
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1879,7 +2252,7 @@ private fun ClipboardSection(
                                 Text("Copy", fontSize = 11.sp, color = BridgeColors.TextPrimary)
                             }
                         }
-                        Text(item.content, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = BridgeColors.TextPrimary)
+                        Text(item.content, fontFamily = BridgeFontMono, fontSize = 12.sp, color = BridgeColors.TextPrimary)
                     }
                 }
             }
@@ -1898,8 +2271,10 @@ private fun DevicesSection(
     onRejectPending: (String) -> Unit,
     onUpdateDevice: (TrustedDevice) -> Unit,
     onRevoke: (String) -> Unit,
+    onPingDevice: (TrustedDevice) -> Unit,
     onPairPeer: (DiscoveredDevice) -> Unit,
 ) {
+    val onlineMap = remember(discovered) { discovered.associateBy { it.deviceId } }
     val trustedEndpoints = remember(trusted) { trusted.map { "${it.lastIp}:${it.port}" }.toSet() }
     val nearbyUnpaired = discovered.filter { d ->
         trusted.none { it.deviceId == d.deviceId } && "${d.host}:${d.port}" !in trustedEndpoints
@@ -1908,7 +2283,7 @@ private fun DevicesSection(
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Text("Devices", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = BridgeColors.TextPrimary)
-            Text("Local ID: ${identity.shortFingerprint()}", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = BridgeColors.TextSecondary)
+            Text("Local ID: ${identity.shortFingerprint()}", fontFamily = BridgeFontMono, fontSize = 11.sp, color = BridgeColors.TextSecondary)
         }
 
         items(pending, key = { it.sessionId }) { sess ->
@@ -1928,14 +2303,25 @@ private fun DevicesSection(
         }
 
         items(trusted, key = { it.deviceId }) { dev ->
+            val livePeer = onlineMap[dev.deviceId]
+            val batteryLabel = livePeer?.batteryLevel?.let { lvl ->
+                " · $lvl%${if (livePeer.charging == true) " ⚡" else ""}"
+            }.orEmpty()
             Surface(color = BridgeColors.Surface, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, BridgeColors.Border), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("${dev.name} (${dev.os})", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = BridgeColors.TextPrimary)
-                    Text("${dev.lastIp}:${dev.port} · Pin ${dev.certSha256.take(16)}…", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = BridgeColors.TextSecondary)
+                    Text("${dev.name} (${dev.os})$batteryLabel", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = BridgeColors.TextPrimary)
+                    Text("${dev.lastIp}:${dev.port} · Pin ${dev.certSha256.take(16)}…", fontFamily = BridgeFontMono, fontSize = 11.sp, color = BridgeColors.TextSecondary)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        OutlinedButton(
+                            onClick = { onPingDevice(dev) },
+                            border = BorderStroke(1.dp, BridgeColors.Border),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text("Ping", fontSize = 11.sp, color = BridgeColors.TextPrimary, maxLines = 1, softWrap = false)
+                        }
                         OutlinedButton(
                             onClick = { onUpdateDevice(dev.copy(autoAccept = !dev.autoAccept)) },
                             border = BorderStroke(1.dp, BridgeColors.Border),
@@ -1989,7 +2375,7 @@ private fun PairDeviceModal(
     settings: AppSettings,
     prefillAddr: String,
     onDismiss: () -> Unit,
-    onPaired: (TrustedDevice, String) -> Unit,
+    onPaired: (TrustedDevice, String, Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1997,6 +2383,7 @@ private fun PairDeviceModal(
     var uriInput by remember { mutableStateOf("") }
     var addrInput by remember { mutableStateOf(prefillAddr) }
     var pinInput by remember { mutableStateOf("") }
+    var autoAcceptNewPeer by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf("") }
     var pairedInfo by remember { mutableStateOf<Pair<TrustedDevice, String>?>(null) }
     var pendingManualPair by remember { mutableStateOf<Pair<TrustedDevice, String>?>(null) }
@@ -2022,21 +2409,26 @@ private fun PairDeviceModal(
         }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = BridgeColors.Surface,
-        title = { Text("Pair Device", color = BridgeColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    BridgeModalDialog(
+        title = "Pair Device",
+        subtitle = "Mutual TLS 1.3 · ECDSA P-256 certificate pinning",
+        onDismiss = onDismiss,
+        footer = {
+            TextButton(onClick = onDismiss) {
+                Text(if (pairedInfo != null) "Done" else "Close", color = BridgeColors.TextPrimary)
+            }
+        },
+    ) {
+        Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val success = pairedInfo
                 val pending = pendingManualPair
                 if (success != null) {
                     Text("Paired with ${success.first.name}", color = BridgeColors.Success, fontWeight = FontWeight.SemiBold)
-                    Text("SAS Verification Code: ${success.second.take(3)} ${success.second.drop(3)}", fontFamily = FontFamily.Monospace, fontSize = 18.sp, color = BridgeColors.TextPrimary)
+                    Text("SAS Verification Code: ${success.second.take(3)} ${success.second.drop(3)}", fontFamily = BridgeFontMono, fontSize = 18.sp, color = BridgeColors.TextPrimary)
                 } else if (pending != null) {
                     Text("Confirm SAS with ${pending.first.name}", color = BridgeColors.TextPrimary, fontWeight = FontWeight.SemiBold)
                     Text("Verify this 6-digit code matches the other device before trusting it:", fontSize = 12.sp, color = BridgeColors.TextSecondary)
-                    Text("${pending.second.take(3)} ${pending.second.drop(3)}", fontFamily = FontFamily.Monospace, fontSize = 22.sp, color = BridgeColors.TextPrimary)
+                    Text("${pending.second.take(3)} ${pending.second.drop(3)}", fontFamily = BridgeFontMono, fontSize = 22.sp, color = BridgeColors.TextPrimary)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = { pendingManualPair = null },
@@ -2049,7 +2441,7 @@ private fun PairDeviceModal(
                                 client.confirmManualPair(pending.first)
                                 pairedInfo = pending
                                 pendingManualPair = null
-                                onPaired(pending.first, pending.second)
+                                onPaired(pending.first, pending.second, autoAcceptNewPeer)
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background),
                             modifier = Modifier.weight(1f),
@@ -2072,6 +2464,20 @@ private fun PairDeviceModal(
                         }
                     }
 
+                    Surface(
+                        color = BridgeColors.Background,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, BridgeColors.Border),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        SettingToggleRow(
+                            title = "Auto-accept transfers from this device",
+                            subtitle = "Skip per-file approval prompts after pairing",
+                            checked = autoAcceptNewPeer,
+                            onCheckedChange = { autoAcceptNewPeer = it },
+                        )
+                    }
+
                     when (mode) {
                         0 -> {
                             if (hasCameraPerm) {
@@ -2083,7 +2489,7 @@ private fun PairDeviceModal(
                                                 .onSuccess { res ->
                                                     withContext(Dispatchers.Main) {
                                                         pairedInfo = res
-                                                        onPaired(res.first, res.second)
+                                                        onPaired(res.first, res.second, autoAcceptNewPeer)
                                                         busy = false
                                                     }
                                                 }
@@ -2115,7 +2521,7 @@ private fun PairDeviceModal(
                                             .onSuccess { res ->
                                                 withContext(Dispatchers.Main) {
                                                     pairedInfo = res
-                                                    onPaired(res.first, res.second)
+                                                    onPaired(res.first, res.second, autoAcceptNewPeer)
                                                     busy = false
                                                 }
                                             }
@@ -2140,7 +2546,7 @@ private fun PairDeviceModal(
                                     Image(bitmap = qrBitmap.asImageBitmap(), contentDescription = "QR Code", modifier = Modifier.size(190.dp))
                                 }
                                 Spacer(Modifier.height(6.dp))
-                                Text(server.localIpv4Endpoints(settings.listenPort).joinToString(" · "), fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = BridgeColors.TextSecondary)
+                                Text(server.localIpv4Endpoints(settings.listenPort).joinToString(" · "), fontFamily = BridgeFontMono, fontSize = 11.sp, color = BridgeColors.TextSecondary)
                             }
                         }
                         else -> {
@@ -2169,7 +2575,7 @@ private fun PairDeviceModal(
                                                     val pair = outcome.device to outcome.sas
                                                     if (outcome.autoApproved) {
                                                         pairedInfo = pair
-                                                        onPaired(outcome.device, outcome.sas)
+                                                        onPaired(outcome.device, outcome.sas, autoAcceptNewPeer)
                                                     } else {
                                                         pendingManualPair = pair
                                                     }
@@ -2198,35 +2604,18 @@ private fun PairDeviceModal(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(if (pairedInfo != null) "Done" else "Close", color = BridgeColors.TextPrimary)
-            }
-        },
-    )
+        }
 }
 
 @Composable
 private fun SendTextModal(target: TrustedDevice?, onDismiss: () -> Unit, onSend: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = BridgeColors.Surface,
-        title = { Text("Send Text or URL", color = BridgeColors.TextPrimary, fontSize = 16.sp) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("To: ${target?.name ?: "No paired device selected"}", fontSize = 12.sp, color = BridgeColors.TextSecondary)
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    label = { Text("Message or URL") },
-                    minLines = 3,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        },
-        confirmButton = {
+    BridgeModalDialog(
+        title = "Send Text or URL",
+        subtitle = "To: ${target?.name ?: "No paired device selected"}",
+        onDismiss = onDismiss,
+        footer = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = BridgeColors.TextSecondary) }
             Button(
                 onClick = {
                     if (text.isNotBlank()) {
@@ -2235,13 +2624,20 @@ private fun SendTextModal(target: TrustedDevice?, onDismiss: () -> Unit, onSend:
                     }
                 },
                 enabled = target != null && text.isNotBlank(),
+                shape = RoundedCornerShape(8.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background),
-            ) { Text("Send") }
+            ) { Text("Send", fontWeight = FontWeight.SemiBold) }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = BridgeColors.TextSecondary) }
-        },
-    )
+    ) {
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it },
+            label = { Text("Message or URL") },
+            minLines = 3,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+        )
+    }
 }
 
 @Composable
@@ -2311,9 +2707,28 @@ private fun SettingsModal(
     var name by remember { mutableStateOf(settings.deviceName) }
     var autoAccept by remember { mutableStateOf(settings.autoAcceptTrusted) }
     var clipSync by remember { mutableStateOf(settings.clipboardSync) }
+    var autoSyncScreenshots by remember { mutableStateOf(settings.autoSyncScreenshots) }
+    var notificationMirror by remember { mutableStateOf(settings.notificationMirrorEnabled) }
+    var mirrorOnlyOtp by remember { mutableStateOf(settings.mirrorOnlyOtp) }
     var conflictPolicy by remember { mutableStateOf(settings.conflictPolicy) }
+    val ctx = LocalContext.current
+    val mediaPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_IMAGES
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+    val mediaPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            autoSyncScreenshots = true
+        }
+    }
     var relayEnabled by remember { mutableStateOf(settings.remoteRelayEnabled) }
     var relayUrl by remember { mutableStateOf(settings.relayServerUrl) }
+    var testingRelay by remember { mutableStateOf(false) }
+    var relayProbeText by remember { mutableStateOf("") }
+    var relayProbeOk by remember { mutableStateOf(false) }
+    val modalScope = rememberCoroutineScope()
+    var themeMode by remember { mutableStateOf(settings.themeMode) }
     var tab by remember { mutableIntStateOf(0) }
     var fingerprintCopied by remember { mutableStateOf(false) }
     val policies = listOf(
@@ -2439,6 +2854,49 @@ private fun SettingsModal(
                                 )
                             }
 
+                            // Appearance
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SettingsSectionLabel("Appearance")
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = BridgeColors.Background,
+                                    border = BorderStroke(1.dp, BridgeColors.Border),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(3.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        listOf("system" to "System", "dark" to "Dark", "light" to "Light").forEach { (id, label) ->
+                                            val selected = themeMode == id
+                                            Surface(
+                                                onClick = { themeMode = id },
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(7.dp),
+                                                color = if (selected) BridgeColors.Elevated else BridgeColors.Background,
+                                                border = if (selected) BorderStroke(1.dp, BridgeColors.Border) else null,
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.padding(vertical = 8.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        label,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                        color = if (selected) BridgeColors.TextPrimary else BridgeColors.TextSecondary,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             // Transfers & Privacy
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 SettingsSectionLabel("Transfers & Privacy")
@@ -2458,10 +2916,51 @@ private fun SettingsModal(
                                         HorizontalDivider(color = BridgeColors.Border)
                                         SettingToggleRow(
                                             title = "Clipboard sync",
-                                            subtitle = "Opt-in · Share copied text with paired devices",
+                                            subtitle = "Opt-in · Share copied text & images with paired devices",
                                             checked = clipSync,
                                             onCheckedChange = { clipSync = it },
                                         )
+                                        HorizontalDivider(color = BridgeColors.Border)
+                                        SettingToggleRow(
+                                            title = "Auto-sync screenshots",
+                                            subtitle = "Opt-in · Send new screenshots to your online device",
+                                            checked = autoSyncScreenshots,
+                                            onCheckedChange = { enable ->
+                                                if (!enable) {
+                                                    autoSyncScreenshots = false
+                                                } else if (ContextCompat.checkSelfPermission(ctx, mediaPerm) == PackageManager.PERMISSION_GRANTED) {
+                                                    autoSyncScreenshots = true
+                                                } else {
+                                                    mediaPermLauncher.launch(mediaPerm)
+                                                }
+                                            },
+                                        )
+                                        HorizontalDivider(color = BridgeColors.Border)
+                                        SettingToggleRow(
+                                            title = "Mirror notifications to desktop",
+                                            subtitle = "Opt-in · Stream alerts & 2FA OTP codes over mTLS",
+                                            checked = notificationMirror,
+                                            onCheckedChange = { enable -> notificationMirror = enable },
+                                        )
+                                        if (notificationMirror) {
+                                            if (!dev.bridge.app.sync.BridgeNotificationListener.isNotificationAccessEnabled(ctx)) {
+                                                OutlinedButton(
+                                                    onClick = { dev.bridge.app.sync.BridgeNotificationListener.openNotificationAccessSettings(ctx) },
+                                                    border = BorderStroke(1.dp, BridgeColors.Warning),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                                                ) {
+                                                    Text("Grant Notification Access", fontSize = 12.sp, color = BridgeColors.Warning, maxLines = 1, softWrap = false)
+                                                }
+                                            }
+                                            SettingToggleRow(
+                                                title = "Only mirror 2FA / OTP codes",
+                                                subtitle = "Skip regular chats & alerts for privacy",
+                                                checked = mirrorOnlyOtp,
+                                                onCheckedChange = { mirrorOnlyOtp = it },
+                                            )
+                                        }
                                         HorizontalDivider(color = BridgeColors.Border)
                                         SettingToggleRow(
                                             title = "Remote Relay",
@@ -2478,12 +2977,70 @@ private fun SettingsModal(
                                             ) {
                                                 OutlinedTextField(
                                                     value = relayUrl,
-                                                    onValueChange = { relayUrl = it },
+                                                    onValueChange = {
+                                                        relayUrl = it
+                                                        relayProbeText = ""
+                                                    },
                                                     label = { Text("Relay Server URL (https://...)") },
                                                     singleLine = true,
                                                     modifier = Modifier.fillMaxWidth(),
                                                     shape = RoundedCornerShape(8.dp),
                                                 )
+                                                OutlinedButton(
+                                                    enabled = !testingRelay && relayUrl.isNotBlank(),
+                                                    onClick = {
+                                                        testingRelay = true
+                                                        relayProbeText = ""
+                                                        modalScope.launch(Dispatchers.IO) {
+                                                            val res = runCatching {
+                                                                val probeClient = okhttp3.OkHttpClient.Builder()
+                                                                    .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                                                                    .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                                                                    .build()
+                                                                val clean = relayUrl.trim().trimEnd('/')
+                                                                val req = okhttp3.Request.Builder().url("$clean/v1/relay/health").get().build()
+                                                                val start = System.currentTimeMillis()
+                                                                probeClient.newCall(req).execute().use { r ->
+                                                                    val ms = (System.currentTimeMillis() - start).coerceAtLeast(0L)
+                                                                    if (!r.isSuccessful) {
+                                                                        false to "HTTP ${r.code} from relay"
+                                                                    } else {
+                                                                        val o = org.json.JSONObject(r.body?.string().orEmpty())
+                                                                        if (o.optString("status") == "ok" && o.optString("mode") == "zero-knowledge-tls13-passthrough") {
+                                                                            true to "Reachable · ${ms}ms · TLS 1.3 Passthrough"
+                                                                        } else {
+                                                                            false to "Unexpected relay response"
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }.getOrElse { err ->
+                                                                false to (err.message ?: "Relay unreachable")
+                                                            }
+                                                            withContext(Dispatchers.Main) {
+                                                                relayProbeOk = res.first
+                                                                relayProbeText = res.second
+                                                                testingRelay = false
+                                                            }
+                                                        }
+                                                    },
+                                                    border = BorderStroke(1.dp, BridgeColors.Border),
+                                                    shape = RoundedCornerShape(8.dp),
+                                                ) {
+                                                    Text(
+                                                        if (testingRelay) "Testing…" else "Test Relay",
+                                                        fontSize = 12.sp,
+                                                        color = BridgeColors.TextPrimary,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                    )
+                                                }
+                                                if (relayProbeText.isNotBlank()) {
+                                                    Text(
+                                                        relayProbeText,
+                                                        fontSize = 11.sp,
+                                                        color = if (relayProbeOk) BridgeColors.Success else BridgeColors.Danger,
+                                                    )
+                                                }
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2567,7 +3124,7 @@ private fun SettingsModal(
                             val ctx = LocalContext.current
                             val scope = rememberCoroutineScope()
                             val currentVersion = remember(ctx) {
-                                runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "0.2.3"
+                                runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "0.3.0"
                             }
                             var checkingUpdate by remember { mutableStateOf(false) }
                             var updateStatus by remember { mutableStateOf("") }
@@ -2601,7 +3158,7 @@ private fun SettingsModal(
                                                 )
                                                 Text(
                                                     identity.shortFingerprint(),
-                                                    fontFamily = FontFamily.Monospace,
+                                                    fontFamily = BridgeFontMono,
                                                     fontSize = 11.sp,
                                                     color = BridgeColors.TextSecondary,
                                                 )
@@ -2937,9 +3494,13 @@ private fun SettingsModal(
                                 deviceName = name.trim().ifBlank { settings.deviceName },
                                 autoAcceptTrusted = autoAccept,
                                 clipboardSync = clipSync,
+                                autoSyncScreenshots = autoSyncScreenshots,
+                                notificationMirrorEnabled = notificationMirror,
+                                mirrorOnlyOtp = mirrorOnlyOtp,
                                 conflictPolicy = conflictPolicy,
                                 remoteRelayEnabled = relayEnabled,
                                 relayServerUrl = relayUrl.trim(),
+                                themeMode = themeMode,
                             ))
                             onDismiss()
                         },
@@ -2959,51 +3520,65 @@ private fun SettingsModal(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun IncomingApprovalModal(transfer: TransferRecord, onRespond: (Boolean, String) -> Unit) {
+private fun IncomingApprovalModal(transfer: TransferRecord, onRespond: (Boolean, String, Boolean) -> Unit) {
     var chosenPolicy by remember(transfer.id) { mutableStateOf(transfer.conflictPolicy.ifBlank { "rename" }) }
+    var alwaysAccept by remember(transfer.id) { mutableStateOf(false) }
     val policies = listOf("rename", "skip", "replace", "keep_both")
-    AlertDialog(
-        onDismissRequest = { onRespond(false, chosenPolicy) },
-        containerColor = BridgeColors.Surface,
-        title = { Text("Incoming from ${transfer.peerName}", color = BridgeColors.TextPrimary, fontSize = 16.sp) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("${transfer.totalFiles} item(s) · ${formatBytes(transfer.totalBytes)}", fontSize = 12.sp, color = BridgeColors.TextSecondary)
-                transfer.items.take(5).forEach {
-                    Text("• ${it.relPath}", fontSize = 12.sp, color = BridgeColors.TextPrimary)
-                }
-                Text("Duplicate handling", fontSize = 11.sp, color = BridgeColors.TextSecondary)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    policies.forEach { policy ->
-                        val selected = chosenPolicy == policy
-                        Surface(
-                            onClick = { chosenPolicy = policy },
-                            color = if (selected) BridgeColors.Elevated else BridgeColors.Background,
-                            shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(1.dp, if (selected) BridgeColors.TextPrimary else BridgeColors.Border),
-                        ) {
-                            Text(
-                                text = policy.replace('_', ' '),
-                                fontSize = 11.sp,
-                                color = if (selected) BridgeColors.TextPrimary else BridgeColors.TextSecondary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
+    BridgeModalDialog(
+        title = "Incoming from ${transfer.peerName}",
+        subtitle = "${transfer.totalFiles} item(s) · ${formatBytes(transfer.totalBytes)}",
+        onDismiss = { onRespond(false, chosenPolicy, false) },
+        footer = {
+            TextButton(onClick = { onRespond(false, chosenPolicy, false) }) { Text("Reject", color = BridgeColors.Danger) }
+            Button(
+                onClick = { onRespond(true, chosenPolicy, alwaysAccept) },
+                shape = RoundedCornerShape(8.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background),
+            ) {
+                Text("Accept", fontWeight = FontWeight.SemiBold)
+            }
+        },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            transfer.items.take(5).forEach {
+                Text("• ${it.relPath}", fontSize = 12.sp, color = BridgeColors.TextPrimary)
+            }
+            SettingsSectionLabel("Duplicate Handling")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                policies.forEach { policy ->
+                    val selected = chosenPolicy == policy
+                    Surface(
+                        onClick = { chosenPolicy = policy },
+                        color = if (selected) BridgeColors.Elevated else BridgeColors.Background,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (selected) BridgeColors.TextPrimary else BridgeColors.Border),
+                    ) {
+                        Text(
+                            text = policy.replace('_', ' '),
+                            fontSize = 12.sp,
+                            color = if (selected) BridgeColors.TextPrimary else BridgeColors.TextSecondary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }
-        },
-        confirmButton = {
-            Button(onClick = { onRespond(true, chosenPolicy) }, colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background)) {
-                Text("Accept")
+            Surface(
+                color = BridgeColors.Background,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, BridgeColors.Border),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                SettingToggleRow(
+                    title = "Always auto-accept from ${transfer.peerName}",
+                    subtitle = "Skip approval prompts for future files from this device",
+                    checked = alwaysAccept,
+                    onCheckedChange = { alwaysAccept = it },
+                )
             }
-        },
-        dismissButton = {
-            TextButton(onClick = { onRespond(false, chosenPolicy) }) { Text("Reject", color = BridgeColors.Danger) }
-        },
-    )
+        }
+    }
 }
 
 @Composable
@@ -3333,23 +3908,12 @@ private fun SendHandoffModal(
     var tagsRaw by remember { mutableStateOf("") }
     val validUrl = url.isBlank() || url.trim().startsWith("http://") || url.trim().startsWith("https://")
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = BridgeColors.Surface,
-        title = { Text("Send Handoff to ${target?.name ?: "Paired Device"}", color = BridgeColors.TextPrimary, fontSize = 15.sp) },
-        text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, singleLine = true)
-                OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("URL (http/https only)") }, singleLine = true)
-                if (!validUrl) {
-                    Text("Only http:// and https:// URLs are allowed.", fontSize = 11.sp, color = BridgeColors.Danger)
-                }
-                OutlinedTextField(value = excerpt, onValueChange = { excerpt = it }, label = { Text("Selected text / quote") }, minLines = 2)
-                OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("Personal note") }, singleLine = true)
-                OutlinedTextField(value = tagsRaw, onValueChange = { tagsRaw = it }, label = { Text("Tags (comma separated)") }, singleLine = true)
-            }
-        },
-        confirmButton = {
+    BridgeModalDialog(
+        title = "Send Handoff",
+        subtitle = "To: ${target?.name ?: "Paired Device"}",
+        onDismiss = onDismiss,
+        footer = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = BridgeColors.TextSecondary) }
             Button(
                 onClick = {
                     if (validUrl && (title.isNotBlank() || url.isNotBlank() || excerpt.isNotBlank() || note.isNotBlank())) {
@@ -3358,17 +3922,28 @@ private fun SendHandoffModal(
                     }
                 },
                 enabled = target != null && validUrl && (title.isNotBlank() || url.isNotBlank() || excerpt.isNotBlank() || note.isNotBlank()),
+                shape = RoundedCornerShape(8.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.TextPrimary, contentColor = BridgeColors.Background),
-            ) { Text("Send") }
+            ) { Text("Send", fontWeight = FontWeight.SemiBold) }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = BridgeColors.TextSecondary) }
-        },
-    )
+    ) {
+        Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
+            OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("URL (http/https only)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
+            if (!validUrl) {
+                Text("Only http:// and https:// URLs are allowed.", fontSize = 11.sp, color = BridgeColors.Danger)
+            }
+            OutlinedTextField(value = excerpt, onValueChange = { excerpt = it }, label = { Text("Selected text / quote") }, minLines = 2, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
+            OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("Personal note") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
+            OutlinedTextField(value = tagsRaw, onValueChange = { tagsRaw = it }, label = { Text("Tags (comma separated)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
+        }
+    }
 }
 
 @Composable
 private fun BridgeLogoMark(size: androidx.compose.ui.unit.Dp) {
+    val logoPrimary = BridgeColors.TextPrimary
+    val logoAccent = BridgeColors.Success
     Surface(
         color = BridgeColors.Surface,
         shape = RoundedCornerShape(6.dp),
@@ -3404,9 +3979,9 @@ private fun BridgeLogoMark(size: androidx.compose.ui.unit.Dp) {
                 lineTo(w * 0.78f, h * 0.53f)
                 close()
             }
-            drawPath(upper, color = BridgeColors.TextPrimary)
-            drawPath(lower, color = BridgeColors.TextPrimary)
-            drawCircle(BridgeColors.Success, radius = w * 0.052f, center = Offset(w * 0.50f, h * 0.50f))
+            drawPath(upper, color = logoPrimary)
+            drawPath(lower, color = logoPrimary)
+            drawCircle(logoAccent, radius = w * 0.052f, center = Offset(w * 0.50f, h * 0.50f))
         }
     }
 }

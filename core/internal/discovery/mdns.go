@@ -34,6 +34,8 @@ type DiscoveredPeer struct {
 	Online       bool     `json:"online"`
 	LastSeenAt   int64    `json:"lastSeenAt"`
 	LatencyMs    int64    `json:"latencyMs,omitempty"`
+	BatteryLevel *int     `json:"batteryLevel,omitempty"`
+	Charging     *bool    `json:"charging,omitempty"`
 }
 
 // HealthInfo is returned by GET /v1/health on every Bridge node.
@@ -45,6 +47,8 @@ type HealthInfo struct {
 	PublicKeyB64    string `json:"publicKeyB64"`
 	CertSHA256      string `json:"certSha256"`
 	Port            int    `json:"port"`
+	BatteryLevel    *int   `json:"batteryLevel,omitempty"`
+	Charging        *bool  `json:"charging,omitempty"`
 }
 
 // DiagnosticReport summarizes connectivity checks to a target endpoint.
@@ -273,6 +277,8 @@ func (s *Service) ProbeEndpoint(ctx context.Context, addr string) (DiscoveredPee
 		Online:       true,
 		LastSeenAt:   time.Now().UnixMilli(),
 		LatencyMs:    report.TCPLatencyMs,
+		BatteryLevel: info.BatteryLevel,
+		Charging:     info.Charging,
 	}
 
 	if peer.DeviceID != s.identity.DeviceID {
@@ -338,6 +344,12 @@ func (s *Service) RecordPeerSeen(peer DiscoveredPeer) {
 		}
 		if peer.Source == "" {
 			peer.Source = existing.Source
+		}
+		if peer.BatteryLevel == nil {
+			peer.BatteryLevel = existing.BatteryLevel
+		}
+		if peer.Charging == nil {
+			peer.Charging = existing.Charging
 		}
 	}
 	if peer.ShortID == "" {

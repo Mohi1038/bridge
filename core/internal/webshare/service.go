@@ -1035,16 +1035,37 @@ var pageTemplate = template.Must(template.New("webshare").Funcs(template.FuncMap
 <title>bridge · {{if .Expired}}Link Expired{{else}}{{.Link.Title}}{{end}}</title>
 <style>
   :root {
-    color-scheme: dark;
+    color-scheme: dark light;
     --bg: #090909;
     --surface: #151515;
     --elevated: #1C1C1C;
     --border: #292929;
+    --border-strong: #3E3E3E;
     --text: #F5F5F5;
-    --muted: #999999;
+    --muted: #9A9A9A;
     --ok: #2E9E6B;
     --warn: #D4943A;
     --err: #D65A5A;
+    --shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+    --accent-bg: #F5F5F5;
+    --accent-fg: #090909;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #F6F7F9;
+      --surface: #FFFFFF;
+      --elevated: #F1F3F5;
+      --border: #E4E7EC;
+      --border-strong: #C9CFD8;
+      --text: #111418;
+      --muted: #5C6470;
+      --ok: #1C7D52;
+      --warn: #B07219;
+      --err: #C03939;
+      --shadow: 0 16px 42px rgba(17, 20, 24, 0.08);
+      --accent-bg: #111418;
+      --accent-fg: #FFFFFF;
+    }
   }
   * { box-sizing: border-box; }
   body {
@@ -1057,33 +1078,53 @@ var pageTemplate = template.Must(template.New("webshare").Funcs(template.FuncMap
     align-items: center;
     justify-content: center;
     padding: 20px;
+    -webkit-font-smoothing: antialiased;
   }
   main {
     width: 100%;
     max-width: 520px;
     background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 22px;
+    border-radius: 14px;
+    padding: 24px;
+    box-shadow: var(--shadow);
   }
   .brand {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 16px;
-    padding-bottom: 12px;
+    margin-bottom: 18px;
+    padding-bottom: 14px;
     border-bottom: 1px solid var(--border);
   }
-  .brand-name { font-size: 16px; font-weight: 600; letter-spacing: -0.02em; }
+  .brand-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .brand-mark {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    background: var(--accent-bg);
+    color: var(--accent-fg);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .brand-name { font-size: 16px; font-weight: 600; letter-spacing: -0.025em; }
   .badge {
     font-size: 11px;
     color: var(--muted);
+    background: var(--elevated);
     border: 1px solid var(--border);
-    border-radius: 4px;
-    padding: 3px 8px;
+    border-radius: 999px;
+    padding: 3px 9px;
+    font-variant-numeric: tabular-nums;
   }
-  h1 { font-size: 18px; font-weight: 600; margin: 0 0 6px; word-break: break-word; }
-  p.sub { font-size: 13px; color: var(--muted); margin: 0 0 18px; }
+  h1 { font-size: 19px; font-weight: 600; letter-spacing: -0.015em; margin: 0 0 6px; word-break: break-word; }
+  p.sub { font-size: 13px; color: var(--muted); margin: 0 0 18px; line-height: 1.45; }
   .item {
     display: flex;
     align-items: center;
@@ -1091,8 +1132,8 @@ var pageTemplate = template.Must(template.New("webshare").Funcs(template.FuncMap
     gap: 12px;
     background: var(--elevated);
     border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 12px;
+    border-radius: 10px;
+    padding: 12px 14px;
     margin-bottom: 8px;
   }
   .item-meta { min-width: 0; }
@@ -1103,47 +1144,104 @@ var pageTemplate = template.Must(template.New("webshare").Funcs(template.FuncMap
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    background: var(--text);
-    color: var(--bg);
-    border: 1px solid var(--text);
-    border-radius: 6px;
-    padding: 8px 14px;
-    font-size: 12px;
+    background: var(--accent-bg);
+    color: var(--accent-fg);
+    border: 1px solid var(--accent-bg);
+    border-radius: 8px;
+    padding: 9px 15px;
+    font-size: 12.5px;
     font-weight: 600;
     text-decoration: none;
     cursor: pointer;
     white-space: nowrap;
+    transition: opacity 0.15s ease, border-color 0.15s ease, background 0.15s ease;
   }
+  .btn:hover, button:hover:not(:disabled) { opacity: 0.9; }
+  button:disabled { opacity: 0.55; cursor: not-allowed; }
   .btn-ghost {
     background: transparent;
     color: var(--text);
     border: 1px solid var(--border);
   }
-  input[type="password"], textarea, input[type="file"] {
+  .btn-ghost:hover:not(:disabled) {
+    background: var(--elevated);
+    border-color: var(--border-strong);
+    opacity: 1;
+  }
+  .dropzone {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    gap: 6px;
+    padding: 22px 16px;
+    border: 1.5px dashed var(--border-strong);
+    border-radius: 10px;
+    background: var(--elevated);
+    cursor: pointer;
+    margin-bottom: 12px;
+    transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease;
+  }
+  .dropzone:hover, .dropzone:focus-within {
+    border-color: var(--text);
+  }
+  .dropzone.over {
+    border-color: var(--ok);
+    background: color-mix(in srgb, var(--ok) 10%, var(--elevated));
+    transform: scale(1.005);
+  }
+  .dropzone-icon {
+    color: var(--muted);
+    margin-bottom: 2px;
+  }
+  .dropzone-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .dropzone-sub {
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .dropzone-files {
+    margin-top: 6px;
+    font-size: 11.5px;
+    color: var(--text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    word-break: break-word;
+    max-width: 100%;
+  }
+  .sr-file {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  input[type="password"], textarea {
     width: 100%;
     background: var(--bg);
     color: var(--text);
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: 8px;
     padding: 10px 12px;
     font-size: 13px;
     margin-bottom: 10px;
+    transition: border-color 0.15s ease;
+  }
+  input[type="password"]:focus, textarea:focus {
+    outline: none;
+    border-color: var(--border-strong);
   }
   input:not([type="range"]):user-invalid { border-color: var(--err); }
-  textarea { resize: vertical; min-height: 84px; font-family: inherit; }
-  input[type="file"]::file-selector-button {
-    background: var(--elevated);
-    color: var(--text);
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    padding: 6px 10px;
-    margin-right: 10px;
-    cursor: pointer;
-  }
+  textarea { resize: vertical; min-height: 88px; font-family: inherit; line-height: 1.45; }
   pre.note {
     background: var(--bg);
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: 8px;
     padding: 12px;
     font-size: 12px;
     white-space: pre-wrap;
@@ -1151,6 +1249,7 @@ var pageTemplate = template.Must(template.New("webshare").Funcs(template.FuncMap
     max-height: 260px;
     overflow: auto;
     margin: 0 0 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   }
   progress {
     appearance: none;
@@ -1165,15 +1264,36 @@ var pageTemplate = template.Must(template.New("webshare").Funcs(template.FuncMap
   progress::-webkit-progress-bar { background: transparent; }
   progress::-webkit-progress-value { background: var(--ok); border-radius: 999px; transition: inline-size 0.2s; }
   progress::-moz-progress-bar { background: var(--ok); border-radius: 999px; transition: inline-size 0.2s; }
-  .status { font-size: 12px; margin-top: 10px; color: var(--ok); }
+  .status { font-size: 12px; margin-top: 10px; color: var(--ok); min-height: 18px; }
   .err { color: var(--err); font-size: 12px; margin-bottom: 10px; }
-  .foot { margin-top: 18px; font-size: 11px; color: var(--muted); text-align: center; }
+  .foot {
+    margin-top: 20px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--muted);
+    text-align: center;
+  }
+  .foot a {
+    color: var(--text);
+    text-decoration: none;
+    font-weight: 500;
+  }
+  .foot a:hover { text-decoration: underline; }
 </style>
 </head>
 <body>
 <main>
   <div class="brand">
-    <span class="brand-name">bridge</span>
+    <span class="brand-left">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M5 17C7.5 11 11.5 11 14 17"/>
+          <path d="M10 7C12.5 13 16.5 13 19 7"/>
+        </svg>
+      </span>
+      <span class="brand-name">bridge</span>
+    </span>
     {{if not .Expired}}<span class="badge">Expires in {{.RemainingMin}}m</span>{{end}}
   </div>
 
@@ -1212,8 +1332,17 @@ var pageTemplate = template.Must(template.New("webshare").Funcs(template.FuncMap
     <p class="sub">Send files or a note straight to {{.DeviceName}}'s Bridge Inbox—no app required.</p>
 
     <form id="upload-form">
-      <label for="file-input" style="display:block;font-size:12px;color:var(--muted);margin-bottom:6px">Choose files or photos</label>
-      <input id="file-input" type="file" name="files" multiple>
+      <label class="dropzone" id="dropzone" for="file-input">
+        <svg class="dropzone-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+          <polyline points="17 8 12 3 7 8"/>
+          <line x1="12" y1="3" x2="12" y2="15"/>
+        </svg>
+        <span class="dropzone-title">Drop files here or click to browse</span>
+        <span class="dropzone-sub">Transfers stay on your local Wi-Fi</span>
+        <span class="dropzone-files" id="dropzone-files" hidden></span>
+        <input id="file-input" class="sr-file" type="file" name="files" multiple>
+      </label>
       <button type="submit" id="upload-btn" style="width:100%">Send Files to {{.DeviceName}}</button>
       <progress id="upload-progress" value="0" max="100" aria-label="Upload progress" hidden></progress>
     </form>
@@ -1229,10 +1358,17 @@ var pageTemplate = template.Must(template.New("webshare").Funcs(template.FuncMap
     <div id="live-status" class="status" role="status" aria-live="polite"></div>
   {{end}}
 
-  <div class="foot">Private by design · Local LAN transfer · No cloud</div>
+  <div class="foot">Powered by <a href="https://mohi1038.github.io/bridge/" target="_blank" rel="noopener noreferrer">Bridge</a> · Local LAN transfer · Zero cloud</div>
 </main>
 <script>
 (() => {
+  const fmtBytes = (n) => {
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let v = Number(n || 0);
+    let i = 0;
+    while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+    return (i === 0 ? Math.round(v) : v.toFixed(1)) + ' ' + units[i];
+  };
   const copyBtn = document.getElementById('copy-btn');
   if (copyBtn) {
     copyBtn.addEventListener('click', async () => {
@@ -1247,8 +1383,58 @@ var pageTemplate = template.Must(template.New("webshare").Funcs(template.FuncMap
   const setStatus = (msg, isErr) => {
     if (!statusEl) return;
     statusEl.textContent = msg;
-    statusEl.style.color = isErr ? '#D65A5A' : '#2E9E6B';
+    statusEl.style.color = isErr ? 'var(--err)' : 'var(--ok)';
   };
+  const dropzone = document.getElementById('dropzone');
+  const dropFiles = document.getElementById('dropzone-files');
+  const fileInput = document.getElementById('file-input');
+  const renderSelected = (files) => {
+    if (!dropFiles) return;
+    if (!files || files.length === 0) {
+      dropFiles.hidden = true;
+      dropFiles.textContent = '';
+      return;
+    }
+    let total = 0;
+    const names = [];
+    for (const f of files) {
+      total += f.size || 0;
+      names.push(f.name);
+    }
+    const preview = names.length <= 3 ? names.join(', ') : names.slice(0, 3).join(', ') + ' +' + (names.length - 3) + ' more';
+    dropFiles.textContent = files.length + ' selected (' + fmtBytes(total) + '): ' + preview;
+    dropFiles.hidden = false;
+  };
+  if (fileInput) {
+    fileInput.addEventListener('change', () => renderSelected(fileInput.files));
+  }
+  if (dropzone && fileInput) {
+    const prevent = (e) => { e.preventDefault(); e.stopPropagation(); };
+    ['dragenter', 'dragover'].forEach((ev) => {
+      dropzone.addEventListener(ev, (e) => {
+        prevent(e);
+        dropzone.classList.add('over');
+      });
+    });
+    ['dragleave', 'drop'].forEach((ev) => {
+      dropzone.addEventListener(ev, (e) => {
+        prevent(e);
+        dropzone.classList.remove('over');
+      });
+    });
+    dropzone.addEventListener('drop', (e) => {
+      const dropped = e.dataTransfer?.files;
+      if (!dropped || dropped.length === 0) return;
+      try {
+        const dt = new DataTransfer();
+        for (const f of dropped) dt.items.add(f);
+        fileInput.files = dt.files;
+      } catch {
+        // Fallback if DataTransfer constructor is restricted.
+      }
+      renderSelected(fileInput.files);
+    });
+  }
   const upForm = document.getElementById('upload-form');
   if (upForm) {
     upForm.addEventListener('submit', (e) => {
@@ -1261,16 +1447,24 @@ var pageTemplate = template.Must(template.New("webshare").Funcs(template.FuncMap
         return;
       }
       const fd = new FormData();
-      for (const f of input.files) fd.append('files', f, f.name);
+      let totalSelected = 0;
+      for (const f of input.files) {
+        fd.append('files', f, f.name);
+        totalSelected += f.size || 0;
+      }
       prog.hidden = false;
       prog.value = 0;
       btn.disabled = true;
-      setStatus('Sending...', false);
+      setStatus('Sending 0% · 0 B / ' + fmtBytes(totalSelected), false);
 
       const xhr = new XMLHttpRequest();
       xhr.open('POST', '/s/{{.Link.Token}}/upload');
       xhr.upload.onprogress = (ev) => {
-        if (ev.lengthComputable) prog.value = Math.round((ev.loaded / ev.total) * 100);
+        if (ev.lengthComputable && ev.total > 0) {
+          const pct = Math.round((ev.loaded / ev.total) * 100);
+          prog.value = pct;
+          setStatus('Sending ' + pct + '% · ' + fmtBytes(ev.loaded) + ' / ' + fmtBytes(ev.total), false);
+        }
       };
       xhr.onload = () => {
         btn.disabled = false;
@@ -1279,6 +1473,7 @@ var pageTemplate = template.Must(template.New("webshare").Funcs(template.FuncMap
           const res = JSON.parse(xhr.responseText || '{}');
           if (xhr.status >= 200 && xhr.status < 300) {
             input.value = '';
+            renderSelected(null);
             setStatus('Sent: ' + (res.saved || []).join(', '), false);
           } else {
             setStatus(res.error || 'Upload failed', true);

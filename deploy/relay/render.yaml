@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: bridge-relay
+    runtime: docker
+    dockerfilePath: ../../Dockerfile
+    dockerContext: ../..
+    dockerCommand: /usr/local/bin/bridge -relay-server :8443
+    healthCheckPath: /v1/relay/health
+    plan: free
+    envVars:
+      - key: PORT
+        value: "8443"

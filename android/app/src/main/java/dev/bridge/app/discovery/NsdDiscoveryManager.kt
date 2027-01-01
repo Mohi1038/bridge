@@ -16,6 +16,8 @@ data class DiscoveredDevice(
     val host: String,
     val port: Int,
     val online: Boolean = true,
+    val batteryLevel: Int? = null,
+    val charging: Boolean? = null,
 )
 
 /**
@@ -35,6 +37,23 @@ class NsdDiscoveryManager(
     private val nsd = context.getSystemService(Context.NSD_SERVICE) as NsdManager
     private val _peers = MutableStateFlow<List<DiscoveredDevice>>(emptyList())
     val peers: StateFlow<List<DiscoveredDevice>> = _peers.asStateFlow()
+    private val peerLock = Any()
+
+    fun recordProbedPeer(device: DiscoveredDevice) {
+        synchronized(peerLock) {
+            _peers.value = _peers.value.filterNot {
+                it.deviceId == device.deviceId || (it.host == device.host && it.port == device.port)
+            } + device.copy(online = true)
+        }
+    }
+
+    fun markProbedPeerOffline(deviceId: String) {
+        synchronized(peerLock) {
+            _peers.value = _peers.value.map {
+                if (it.deviceId == deviceId) it.copy(online = false) else it
+            }
+        }
+    }
 
     private var regListener: NsdManager.RegistrationListener? = null
     private var discListener: NsdManager.DiscoveryListener? = null
@@ -119,25 +138,29 @@ class NsdDiscoveryManager(
                         val os = attrs["os"]?.toString(Charsets.UTF_8) ?: "unknown"
 
                         // Deduplicate both by deviceId and host:port so stale mDNS ghosts never double-appear.
-                        val updated = _peers.value.filterNot {
-                            it.deviceId == devId || (it.host == host && it.port == port)
-                        } + DiscoveredDevice(
-                            deviceId = devId,
-                            name = name,
-                            os = os,
-                            host = host,
-                            port = port,
-                            online = true,
-                        )
-                        _peers.value = updated
+                        synchronized(peerLock) {
+                            val updated = _peers.value.filterNot {
+                                it.deviceId == devId || (it.host == host && it.port == port)
+                            } + DiscoveredDevice(
+                                deviceId = devId,
+                                name = name,
+                                os = os,
+                                host = host,
+                                port = port,
+                                online = true,
+                            )
+                            _peers.value = updated
+                        }
                     }
                 })
             }
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
                 val idPrefix = serviceInfo.serviceName.removePrefix("bridge-")
-                _peers.value = _peers.value.map {
-                    if (it.deviceId.startsWith(idPrefix)) it.copy(online = false) else it
+                synchronized(peerLock) {
+                    _peers.value = _peers.value.map {
+                        if (it.deviceId.startsWith(idPrefix)) it.copy(online = false) else it
+                    }
                 }
             }
         }

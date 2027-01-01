@@ -177,6 +177,9 @@ fun QrCameraScanner(onScanned: (String) -> Unit) {
             modifier = Modifier.fillMaxSize(),
         )
 
+        val bracketColor = if (detected) BridgeColors.Success else BridgeColors.TextPrimary
+        val scanLineColor = BridgeColors.Success
+
         // Viewfinder brackets + animated up-and-down scanning beam
         Canvas(modifier = Modifier.fillMaxSize()) {
             val boxSize = minOf(size.width, size.height) * 0.66f
@@ -186,7 +189,6 @@ fun QrCameraScanner(onScanned: (String) -> Unit) {
             val bottom = top + boxSize
             val cornerLen = 22.dp.toPx()
             val stroke = 3.dp.toPx()
-            val bracketColor = if (detected) BridgeColors.Success else BridgeColors.TextPrimary
 
             // Subtle dimmed border frame around target box
             drawRoundRect(
@@ -215,7 +217,7 @@ fun QrCameraScanner(onScanned: (String) -> Unit) {
                 val pad = 8.dp.toPx()
                 val y = top + pad + (boxSize - 2 * pad) * scanProgress
                 drawLine(
-                    color = BridgeColors.Success,
+                    color = scanLineColor,
                     start = Offset(left + pad, y),
                     end = Offset(right - pad, y),
                     strokeWidth = 2.5.dp.toPx(),
@@ -244,7 +246,7 @@ fun QrCameraScanner(onScanned: (String) -> Unit) {
             Text(
                 text = if (detected) "QR detected · Verifying TLS…" else "Scanning for Bridge QR code…",
                 fontSize = 11.sp,
-                color = BridgeColors.TextPrimary,
+                color = ComposeColor(0xFFF5F5F5),
             )
         }
     }

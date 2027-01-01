@@ -25,8 +25,18 @@ export function PairingDialog({ open, onClose, onPaired, initialAddress = '' }: 
   const [diag, setDiag] = useState<DiagnosticReport | null>(null);
   const [pairResult, setPairResult] = useState<PairResponse | null>(null);
   const [copied, setCopied] = useState(false);
+  const [autoAcceptOnPair, setAutoAcceptOnPair] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  const enableAutoAcceptIfSelected = async (deviceId: string) => {
+    if (!autoAcceptOnPair || !deviceId) return;
+    const devices = await bridgeApi.listTrustedDevices(false);
+    const dev = devices.find((d) => d.deviceId === deviceId);
+    if (dev && !dev.autoAccept) {
+      await bridgeApi.updateTrustedDevice({ ...dev, autoAccept: true });
+    }
+  };
 
   useEffect(() => {
     if (initialAddress) {
@@ -64,6 +74,7 @@ export function PairingDialog({ open, onClose, onPaired, initialAddress = '' }: 
     setError('');
     try {
       const res = await bridgeApi.pairByQR(qrInput);
+      await enableAutoAcceptIfSelected(res.deviceId);
       setPairResult(res);
       onPaired();
     } catch (err) {
@@ -94,6 +105,9 @@ export function PairingDialog({ open, onClose, onPaired, initialAddress = '' }: 
     setError('');
     try {
       const res = await bridgeApi.pairManual(manualAddr.trim(), pin.trim());
+      if (res.autoApproved) {
+        await enableAutoAcceptIfSelected(res.deviceId);
+      }
       setPairResult(res);
       if (res.autoApproved) {
         onPaired();
@@ -111,6 +125,7 @@ export function PairingDialog({ open, onClose, onPaired, initialAddress = '' }: 
     setError('');
     try {
       await bridgeApi.confirmPendingPairing(pairResult.sessionId);
+      await enableAutoAcceptIfSelected(pairResult.deviceId);
       setPairResult({ ...pairResult, autoApproved: true });
       onPaired();
     } catch (err) {
@@ -250,6 +265,15 @@ export function PairingDialog({ open, onClose, onPaired, initialAddress = '' }: 
           </div>
         ) : (
           <>
+            <label className="mb-4 flex cursor-pointer items-center gap-2.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]">
+              <input
+                type="checkbox"
+                checked={autoAcceptOnPair}
+                onChange={(e) => setAutoAcceptOnPair(e.target.checked)}
+                className="h-3.5 w-3.5 shrink-0 accent-[var(--text-primary)]"
+              />
+              <span>Auto-accept transfers from newly paired device (skip per-file approval)</span>
+            </label>
             {tab === 'show-qr' && (
               <div className="flex flex-col items-center gap-4 text-center">
                 <QrPreview value={qr?.uri ?? ''} size={184} />

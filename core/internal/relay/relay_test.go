@@ -146,3 +146,29 @@ func TestRelayRateLimitAndNoncePruning(t *testing.T) {
 		t.Fatalf("expected rate limit after %d attempts", maxRelayAuthPerMin)
 	}
 }
+
+func TestProbeRelay(t *testing.T) {
+	ts := httptest.NewServer(NewServer().Handler())
+	defer ts.Close()
+
+	res := ProbeRelay(context.Background(), ts.URL)
+	if !res.Reachable {
+		t.Fatalf("expected relay reachable, got %+v", res)
+	}
+	if res.Mode != "zero-knowledge-tls13-passthrough" {
+		t.Fatalf("unexpected mode: %q", res.Mode)
+	}
+
+	bad := ProbeRelay(context.Background(), "not-a-url")
+	if bad.Reachable || bad.Error == "" {
+		t.Fatalf("expected invalid URL failure, got %+v", bad)
+	}
+
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closedURL := closed.URL
+	closed.Close()
+	down := ProbeRelay(context.Background(), closedURL)
+	if down.Reachable || down.Error == "" {
+		t.Fatalf("expected unreachable relay failure, got %+v", down)
+	}
+}

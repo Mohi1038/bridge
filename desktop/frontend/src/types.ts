@@ -28,6 +28,9 @@ export interface Settings {
   conflictPolicy: ConflictPolicy;
   autoAcceptTrusted: boolean;
   clipboardSync: boolean;
+  autoSyncScreenshots?: boolean;
+  notificationMirrorEnabled?: boolean;
+  autoCopyOtp?: boolean;
   quietMode: boolean;
   launchAtStartup: boolean;
   excludedClipboardApps: string[];
@@ -65,6 +68,8 @@ export interface DiscoveredPeer {
   online: boolean;
   lastSeenAt: number;
   latencyMs?: number;
+  batteryLevel?: number;
+  charging?: boolean;
 }
 
 export interface TransferItem {
@@ -110,7 +115,7 @@ export interface ClipboardEntry {
   peerDeviceId: string;
   peerName: string;
   direction: 'sent' | 'received' | 'local';
-  contentType: 'text' | 'url' | 'code';
+  contentType: 'text' | 'url' | 'code' | 'image';
   content: string;
   sha256: string;
   createdAt: number;
@@ -284,12 +289,34 @@ export interface AutomationRun {
   createdAt: number;
 }
 
+export interface MirroredNotification {
+  id: string;
+  deviceId: string;
+  peerName: string;
+  appPackage: string;
+  appName: string;
+  title: string;
+  body: string;
+  otpCode?: string;
+  postedAt: number;
+  receivedAt: number;
+}
+
 export interface RelayStatus {
   enabled: boolean;
   relayUrl: string;
   connected: boolean;
   lastError?: string;
   connectedAt?: number;
+}
+
+export interface RelayProbeResult {
+  url: string;
+  reachable: boolean;
+  latencyMs: number;
+  mode?: string;
+  onlineDevices?: number;
+  error?: string;
 }
 
 export interface ShareFileItem {

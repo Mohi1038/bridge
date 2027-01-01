@@ -87,9 +87,13 @@ class BridgeRepository(private val context: Context) {
                 put("conflictPolicy", next.conflictPolicy)
                 put("autoAcceptTrusted", next.autoAcceptTrusted)
                 put("clipboardSync", next.clipboardSync)
+                put("autoSyncScreenshots", next.autoSyncScreenshots)
+                put("notificationMirrorEnabled", next.notificationMirrorEnabled)
+                put("mirrorOnlyOtp", next.mirrorOnlyOtp)
                 put("quietMode", next.quietMode)
                 put("remoteRelayEnabled", next.remoteRelayEnabled)
                 put("relayServerUrl", next.relayServerUrl)
+                put("themeMode", next.themeMode.takeIf { it in setOf("system", "dark", "light") } ?: "system")
             }
             settingsFile.writeText(obj.toString())
         }
@@ -217,6 +221,40 @@ class BridgeRepository(private val context: Context) {
             sizeBytes = cleanBody.length.toLong(),
             sourceDeviceName = deviceName,
             sourceApp = "Bridge",
+            tags = normalizeTags(tags),
+            createdAt = now,
+            updatedAt = now,
+        )
+        upsertInboxWithDedup(item)
+        return item
+    }
+
+    fun createLocalInboxFile(
+        fileName: String,
+        localPath: String,
+        sha256: String,
+        mimeType: String,
+        sizeBytes: Long,
+        tags: List<String> = listOf("browser-drop"),
+        deviceName: String = "Browser Drop",
+    ): InboxItemRecord {
+        val now = System.currentTimeMillis()
+        val kind = when {
+            mimeType.startsWith("image/") -> "image"
+            mimeType.startsWith("application/pdf") || mimeType.startsWith("text/") -> "document"
+            else -> "file"
+        }
+        val item = InboxItemRecord(
+            id = java.util.UUID.randomUUID().toString(),
+            kind = kind,
+            title = fileName,
+            relPath = fileName,
+            localPath = localPath,
+            sha256 = sha256,
+            mimeType = mimeType,
+            sizeBytes = sizeBytes,
+            sourceDeviceName = deviceName,
+            sourceApp = "Browser Drop",
             tags = normalizeTags(tags),
             createdAt = now,
             updatedAt = now,
@@ -607,9 +645,13 @@ class BridgeRepository(private val context: Context) {
                 conflictPolicy = o.optString("conflictPolicy", "rename"),
                 autoAcceptTrusted = o.optBoolean("autoAcceptTrusted", false),
                 clipboardSync = o.optBoolean("clipboardSync", false),
+                autoSyncScreenshots = o.optBoolean("autoSyncScreenshots", false),
+                notificationMirrorEnabled = o.optBoolean("notificationMirrorEnabled", false),
+                mirrorOnlyOtp = o.optBoolean("mirrorOnlyOtp", false),
                 quietMode = o.optBoolean("quietMode", false),
                 remoteRelayEnabled = o.optBoolean("remoteRelayEnabled", false),
                 relayServerUrl = o.optString("relayServerUrl", ""),
+                themeMode = o.optString("themeMode", "system").takeIf { it in setOf("system", "dark", "light") } ?: "system",
             )
         }.getOrElse { AppSettings(deviceName = defaultName) }
     }

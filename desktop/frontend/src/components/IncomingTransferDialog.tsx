@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { FileText, ShieldAlert, X } from 'lucide-react';
 import { formatBytes } from '../lib/format';
 import type { ConflictPolicy, TransferRecord } from '../types';
@@ -6,7 +6,12 @@ import type { ConflictPolicy, TransferRecord } from '../types';
 interface IncomingTransferDialogProps {
   transfer: TransferRecord | null;
   defaultPolicy: ConflictPolicy;
-  onRespond: (transferId: string, accept: boolean, policy: ConflictPolicy) => Promise<void>;
+  onRespond: (
+    transferId: string,
+    accept: boolean,
+    policy: ConflictPolicy,
+    alwaysAccept?: boolean,
+  ) => Promise<void>;
   onClose: () => void;
 }
 
@@ -19,13 +24,19 @@ export function IncomingTransferDialog({
   const titleId = useId();
   const policyId = useId();
   const [policy, setPolicy] = useState<ConflictPolicy>(defaultPolicy);
+  const [alwaysAccept, setAlwaysAccept] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setPolicy(defaultPolicy);
+    setAlwaysAccept(false);
+  }, [transfer?.id, defaultPolicy]);
 
   const handleAction = async (accept: boolean) => {
     if (!transfer) return;
     setBusy(true);
     try {
-      await onRespond(transfer.id, accept, policy);
+      await onRespond(transfer.id, accept, policy, accept ? alwaysAccept : false);
       onClose();
     } finally {
       setBusy(false);
@@ -102,6 +113,18 @@ export function IncomingTransferDialog({
                 <option value="replace">Replace existing file</option>
               </select>
             </div>
+
+            <label className="flex cursor-pointer items-center gap-2.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-xs text-[var(--text-primary)]">
+              <input
+                type="checkbox"
+                checked={alwaysAccept}
+                onChange={(e) => setAlwaysAccept(e.target.checked)}
+                className="h-3.5 w-3.5 shrink-0 accent-[var(--text-primary)]"
+              />
+              <span>
+                Always auto-accept transfers from <strong>{transfer.peerName}</strong> (don&apos;t ask again)
+              </span>
+            </label>
 
             <div className="flex justify-end gap-2 pt-1">
               <button

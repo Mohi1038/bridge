@@ -12,7 +12,38 @@ import (
 )
 
 func (a *App) maybeNotifyDesktopEvent(ev bridge.Event) {
-	if a.engine == nil || a.engine.GetSettings().QuietMode {
+	if a.engine == nil {
+		return
+	}
+	cfg := a.engine.GetSettings()
+	if ev.Type == "notification:received" {
+		if notif, ok := asMirroredNotification(ev.Payload); ok {
+			if notif.OTPCode != "" && cfg.AutoCopyOTP {
+				if a.clipWatcher != nil {
+					_ = a.clipWatcher.WriteLocalWithoutBroadcast(notif.OTPCode)
+				} else {
+					_ = writeOSClipboard(notif.OTPCode)
+				}
+				if !cfg.QuietMode {
+					dispatchNativeNotification("Bridge · OTP Copied ("+notif.OTPCode+")", notif.AppName+": "+notif.Title)
+				}
+				return
+			}
+			if !cfg.QuietMode {
+				body := strings.TrimSpace(notif.Title)
+				if notif.Body != "" {
+					if body != "" {
+						body += " — " + notif.Body
+					} else {
+						body = notif.Body
+					}
+				}
+				dispatchNativeNotification(notif.AppName+" · "+notif.PeerName, body)
+			}
+		}
+		return
+	}
+	if cfg.QuietMode {
 		return
 	}
 	switch ev.Type {
@@ -36,7 +67,30 @@ func (a *App) maybeNotifyDesktopEvent(ev bridge.Event) {
 				dispatchNativeNotification("Bridge · Browser Drop", title)
 			}
 		}
+	case "device:ping":
+		if m, ok := ev.Payload.(map[string]string); ok {
+			peerName := m["peerName"]
+			if peerName == "" {
+				peerName = "Paired device"
+			}
+			dispatchNativeNotification("Bridge · Ping", "Ping received from "+peerName)
+			if goruntime.GOOS == "darwin" {
+				go func() {
+					_ = exec.Command("afplay", "/System/Library/Sounds/Glass.aiff").Start()
+				}()
+			}
+		}
 	}
+}
+
+func asMirroredNotification(payload any) (bridge.MirroredNotification, bool) {
+	if n, ok := payload.(bridge.MirroredNotification); ok {
+		return n, true
+	}
+	if nPtr, ok := payload.(*bridge.MirroredNotification); ok && nPtr != nil {
+		return *nPtr, true
+	}
+	return bridge.MirroredNotification{}, false
 }
 
 func asTransferRecord(payload any) (bridge.TransferRecord, bool) {

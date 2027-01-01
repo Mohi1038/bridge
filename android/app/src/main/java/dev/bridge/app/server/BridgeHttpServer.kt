@@ -43,6 +43,7 @@ class BridgeHttpServer(
     private val repo: BridgeRepository,
     private val onIncomingApproval: (TransferRecord) -> Unit,
     private val onClipboardReceived: (ClipboardItem) -> Unit,
+    private val onPingReceived: (peerName: String, reason: String) -> Unit = { _, _ -> },
 ) {
     private val executor = Executors.newFixedThreadPool(16)
     private val chunkSemaphore = Semaphore(4)
@@ -194,7 +195,7 @@ class BridgeHttpServer(
         }
 
         val contentLen = headers["content-length"]?.toIntOrNull() ?: 0
-        if (contentLen < 0 || contentLen > 8 * 1024 * 1024) return null
+        if (contentLen < 0 || contentLen > 16 * 1024 * 1024) return null
         val body = ByteArray(contentLen)
         var offset = 0
         while (offset < contentLen) {
@@ -232,7 +233,7 @@ class BridgeHttpServer(
                     }
                     req.method == "POST" && path.startsWith("/v1/transfers/") && path.endsWith("/commit") -> {
                         val id = path.removePrefix("/v1/transfers/").removeSuffix("/commit")
-                        handleCommit(id, trusted, out)
+                        handleCommit(id, req, trusted, out)
                     }
                     req.method == "POST" && path.startsWith("/v1/transfers/") && path.endsWith("/cancel") -> {
                         val id = path.removePrefix("/v1/transfers/").removeSuffix("/cancel")
@@ -240,6 +241,7 @@ class BridgeHttpServer(
                     }
                     req.method == "POST" && path == "/v1/clipboard" -> handleClipboard(req, trusted, out)
                     req.method == "POST" && path == "/v1/handoff" -> handleHandoff(req, trusted, out)
+                    req.method == "POST" && path == "/v1/ping" -> handlePing(req, trusted, out)
                     else -> writeJson(out, 404, JSONObject().put("error", "endpoint not found"))
                 }
             }
@@ -278,8 +280,33 @@ class BridgeHttpServer(
             put("publicKeyB64", identity.publicKeyB64)
             put("certSha256", identity.certSha256)
             put("port", cfg.listenPort)
+            readBatteryState()?.let { (lvl, chg) ->
+                put("batteryLevel", lvl)
+                put("charging", chg)
+            }
         }
         writeJson(out, 200, obj)
+    }
+
+    private fun readBatteryState(): Pair<Int, Boolean>? = runCatching {
+        val intent = context.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+            ?: return@runCatching null
+        val level = intent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1)
+        if (level < 0 || scale <= 0) return@runCatching null
+        val pct = ((level * 100f) / scale).toInt().coerceIn(0, 100)
+        val status = intent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
+        val charging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == android.os.BatteryManager.BATTERY_STATUS_FULL
+        pct to charging
+    }.getOrNull()
+
+    private fun handlePing(req: HttpRequest, peer: TrustedDevice, out: OutputStream) {
+        val body = runCatching { JSONObject(req.body.toString(Charsets.UTF_8)) }.getOrNull()
+        val reason = body?.optString("reason").orEmpty().ifBlank { "ring" }
+        repo.recordAuditLog("device_ping", peer.deviceId, "Ping ($reason) received from ${peer.name}", "info")
+        onPingReceived(peer.name, reason)
+        writeJson(out, 200, JSONObject().put("ok", true))
     }
 
     private fun handlePairRequest(req: HttpRequest, remoteIp: String, peerCert: X509Certificate?, out: OutputStream) {
@@ -530,21 +557,29 @@ class BridgeHttpServer(
         } finally {
             chunkSemaphore.release()
         }
-        val newlyAdded = item.receivedChunks.add(chunkIndex)
+        val newlyAdded: Boolean
+        val receivedCount: Int
+        synchronized(item.receivedChunks) {
+            newlyAdded = item.receivedChunks.add(chunkIndex)
+            receivedCount = item.receivedChunks.size
+        }
         val delta = if (newlyAdded) req.body.size.toLong() else 0L
-        repo.upsertTransfer(tr.copy(status = "in_progress", transferredBytes = tr.transferredBytes + delta))
+        synchronized(tr) {
+            val fresh = repo.getTransfer(transferId) ?: tr
+            repo.upsertTransfer(fresh.copy(status = "in_progress", transferredBytes = fresh.transferredBytes + delta))
+        }
         writeJson(
             out,
             200,
             JSONObject().apply {
                 put("verified", true)
-                put("receivedChunks", item.receivedChunks.size)
+                put("receivedChunks", receivedCount)
                 put("totalChunks", item.totalChunks)
             }
         )
     }
 
-    private fun handleCommit(transferId: String, peer: TrustedDevice, out: OutputStream) {
+    private fun handleCommit(transferId: String, req: HttpRequest, peer: TrustedDevice, out: OutputStream) {
         if (!ProtocolValidation.isValidTransferId(transferId)) {
             writeJson(out, 400, JSONObject().put("error", "invalid transferId"))
             return
@@ -572,6 +607,19 @@ class BridgeHttpServer(
             writeJson(out, 409, JSONObject().put("error", "transfer cannot be committed in status: ${tr.status}"))
             return
         }
+        val commitDigests = mutableMapOf<Int, String>()
+        if (req.body.isNotEmpty()) {
+            val bodyJson = runCatching { JSONObject(req.body.toString(Charsets.UTF_8)) }.getOrNull()
+            val arr = bodyJson?.optJSONArray("itemDigests")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val idx = o.optInt("itemIndex", -1)
+                    val sha = o.optString("sha256").trim()
+                    if (idx >= 0 && sha.isNotEmpty()) commitDigests[idx] = sha
+                }
+            }
+        }
         val savedPaths = JSONArray()
         for (item in tr.items) {
             if (tr.kind == "text" || tr.kind == "url") {
@@ -583,13 +631,21 @@ class BridgeHttpServer(
                 writeJson(out, 409, JSONObject().put("error", "missing chunks"))
                 return
             }
+            val manifestSha = item.sha256Expected
+            val commitSha = commitDigests[item.itemIndex].orEmpty()
+            if (manifestSha.isNotBlank() && commitSha.isNotBlank() && !manifestSha.equals(commitSha, ignoreCase = true)) {
+                repo.upsertTransfer(tr.copy(status = "failed", errorMsg = "Commit digest conflicts with manifest digest"))
+                writeJson(out, 422, JSONObject().put("error", "Commit digest conflicts with manifest digest"))
+                return
+            }
+            val expectedSha = manifestSha.ifBlank { commitSha }
             val actualSha = fileSha256(stage)
-            if (item.sha256Expected.isNotBlank() && !actualSha.equals(item.sha256Expected, ignoreCase = true)) {
+            if (expectedSha.isNotBlank() && !actualSha.equals(expectedSha, ignoreCase = true)) {
                 repo.upsertTransfer(tr.copy(status = "failed", errorMsg = "SHA-256 verification failed"))
                 writeJson(out, 422, JSONObject().put("error", "SHA-256 mismatch"))
                 return
             }
-            val saved = saveToDownloads(stage, item.relPath, item.sha256Expected, tr.conflictPolicy)
+            val saved = saveToDownloads(stage, item.relPath, expectedSha, tr.conflictPolicy)
             if (saved == null) {
                 item.status = "skipped"
                 continue
@@ -636,6 +692,59 @@ class BridgeHttpServer(
             return
         }
         val body = runCatching { JSONObject(req.body.toString(Charsets.UTF_8)) }.getOrNull()
+        val contentType = body?.optString("contentType").orEmpty()
+        val imageB64 = body?.optString("imageBase64").orEmpty()
+        if (contentType == "image" && imageB64.isNotBlank()) {
+            val rawImg = runCatching { android.util.Base64.decode(imageB64, android.util.Base64.DEFAULT) }.getOrNull()
+            if (rawImg == null || rawImg.isEmpty() || rawImg.size > 8 * 1024 * 1024) {
+                writeJson(out, 413, JSONObject().put("error", "invalid or oversized clipboard image (max 8 MiB)"))
+                return
+            }
+            val (mime, ext) = sniffImageMagic(rawImg) ?: run {
+                writeJson(out, 415, JSONObject().put("error", "only PNG and JPEG clipboard images are supported"))
+                return
+            }
+            val rawName = body?.optString("fileName").orEmpty().ifBlank { "clipboard-${System.currentTimeMillis()}$ext" }
+            val safeName = MultipartStreamParser.sanitizeFileName(rawName)
+            val tmpFile = File.createTempFile("clip-", ext, repo.stagingDir)
+            val savedPath = try {
+                tmpFile.writeBytes(rawImg)
+                val shaHex = BridgeIdentity.sha256Hex(rawImg)
+                saveToDownloads(tmpFile, safeName, shaHex, "rename")
+            } finally {
+                tmpFile.delete()
+            }
+            if (savedPath == null) {
+                writeJson(out, 500, JSONObject().put("error", "failed to save clipboard image"))
+                return
+            }
+            val entry = ClipboardItem(
+                id = UUID.randomUUID().toString(),
+                peerDeviceId = peer.deviceId,
+                peerName = peer.name,
+                direction = "received",
+                contentType = "image",
+                content = savedPath,
+            )
+            repo.addClipboardItem(entry)
+            repo.createLocalInboxFile(
+                fileName = safeName,
+                localPath = savedPath,
+                sha256 = BridgeIdentity.sha256Hex(rawImg),
+                mimeType = mime,
+                sizeBytes = rawImg.size.toLong(),
+                tags = listOf("clipboard"),
+                deviceName = peer.name,
+            )
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                runCatching {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newUri(context.contentResolver, "Bridge Image", android.net.Uri.parse(savedPath)))
+                }
+            }
+            writeJson(out, 200, JSONObject().put("id", entry.id).put("received", true))
+            return
+        }
         val content = body?.optString("content").orEmpty()
         if (content.isBlank()) {
             writeJson(out, 400, JSONObject().put("error", "empty content"))
@@ -654,6 +763,21 @@ class BridgeHttpServer(
         repo.ingestClipboardToInbox(entry)
         onClipboardReceived(entry)
         writeJson(out, 200, JSONObject().put("id", entry.id).put("received", true))
+    }
+
+    private fun sniffImageMagic(bytes: ByteArray): Pair<String, String>? {
+        if (bytes.size >= 8 &&
+            bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte() &&
+            bytes[4] == 0x0D.toByte() && bytes[5] == 0x0A.toByte() &&
+            bytes[6] == 0x1A.toByte() && bytes[7] == 0x0A.toByte()
+        ) {
+            return "image/png" to ".png"
+        }
+        if (bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()) {
+            return "image/jpeg" to ".jpg"
+        }
+        return null
     }
 
     private fun handleHandoff(req: HttpRequest, peer: TrustedDevice, out: OutputStream) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -15,11 +16,12 @@ import (
 // detects the active source application where supported, and writes incoming
 // remote clipboard items back to the OS clipboard without echo loops.
 type ClipboardWatcher struct {
-	mu         sync.Mutex
-	engine     *bridge.Engine
-	lastHash   string
-	wasEnabled bool
-	stopCancel context.CancelFunc
+	mu            sync.Mutex
+	engine        *bridge.Engine
+	lastHash      string
+	lastImageHash string
+	wasEnabled    bool
+	stopCancel    context.CancelFunc
 }
 
 func NewClipboardWatcher(engine *bridge.Engine) *ClipboardWatcher {
@@ -43,17 +45,34 @@ func (w *ClipboardWatcher) Start(ctx context.Context) {
 	}
 
 	w.engine.Subscribe(func(ev bridge.Event) {
-		if ev.Type != "clipboard:received" {
-			return
+		switch ev.Type {
+		case "clipboard:image_received":
+			m, ok := ev.Payload.(map[string]any)
+			if !ok {
+				return
+			}
+			imgPath, _ := m["path"].(string)
+			if imgPath == "" {
+				return
+			}
+			imgBytes, err := os.ReadFile(imgPath)
+			if err != nil || len(imgBytes) == 0 {
+				return
+			}
+			w.mu.Lock()
+			w.lastImageHash = hashBytes(imgBytes)
+			w.mu.Unlock()
+			_ = writeOSClipboardImage(imgBytes)
+		case "clipboard:received":
+			entry, ok := ev.Payload.(bridge.ClipboardEntry)
+			if !ok || entry.ContentType == "image" || strings.TrimSpace(entry.Content) == "" {
+				return
+			}
+			w.mu.Lock()
+			w.lastHash = hashString(entry.Content)
+			w.mu.Unlock()
+			_ = writeOSClipboard(entry.Content)
 		}
-		entry, ok := ev.Payload.(bridge.ClipboardEntry)
-		if !ok || strings.TrimSpace(entry.Content) == "" {
-			return
-		}
-		w.mu.Lock()
-		w.lastHash = hashString(entry.Content)
-		w.mu.Unlock()
-		_ = writeOSClipboard(entry.Content)
 	})
 
 	go w.loop(subCtx)
@@ -67,6 +86,18 @@ func (w *ClipboardWatcher) Stop() {
 	if cancel != nil {
 		cancel()
 	}
+}
+
+// WriteLocalWithoutBroadcast writes text (such as an auto-copied OTP) to the local OS clipboard
+// while updating the echo-loop hash so it is never broadcast back to paired peers.
+func (w *ClipboardWatcher) WriteLocalWithoutBroadcast(text string) error {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	w.mu.Lock()
+	w.lastHash = hashString(text)
+	w.mu.Unlock()
+	return writeOSClipboard(text)
 }
 
 func (w *ClipboardWatcher) loop(ctx context.Context) {
@@ -86,35 +117,53 @@ func (w *ClipboardWatcher) loop(ctx context.Context) {
 				continue
 			}
 			text, sourceApp, err := readOSClipboard()
-			if err != nil || strings.TrimSpace(text) == "" {
+			if err == nil && strings.TrimSpace(text) != "" {
+				h := hashString(text)
+				w.mu.Lock()
+				if !w.wasEnabled {
+					// Seed initial clipboard contents on transition to enabled without broadcasting them.
+					w.wasEnabled = true
+					w.lastHash = h
+					w.mu.Unlock()
+					continue
+				}
+				changed := h != w.lastHash
+				if changed {
+					w.lastHash = h
+				}
+				w.mu.Unlock()
+				if changed {
+					_, _, _ = w.engine.BroadcastClipboard(ctx, text, sourceApp)
+					continue
+				}
+			} else {
 				w.mu.Lock()
 				w.wasEnabled = true
 				w.mu.Unlock()
-				continue
 			}
-			h := hashString(text)
-			w.mu.Lock()
-			if !w.wasEnabled {
-				// Seed initial clipboard contents on transition to enabled without broadcasting them.
-				w.wasEnabled = true
-				w.lastHash = h
+
+			if imgBytes, imgApp, imgErr := readOSClipboardImage(); imgErr == nil && len(imgBytes) > 0 && len(imgBytes) <= 8*1024*1024 {
+				ih := hashBytes(imgBytes)
+				w.mu.Lock()
+				changed := ih != w.lastImageHash
+				if changed {
+					w.lastImageHash = ih
+				}
 				w.mu.Unlock()
-				continue
+				if changed {
+					_, _ = w.engine.BroadcastClipboardImage(ctx, imgBytes, "image/png", imgApp)
+				}
 			}
-			changed := h != w.lastHash
-			if changed {
-				w.lastHash = h
-			}
-			w.mu.Unlock()
-			if !changed {
-				continue
-			}
-			_, _, _ = w.engine.BroadcastClipboard(ctx, text, sourceApp)
 		}
 	}
 }
 
 func hashString(s string) string {
 	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func hashBytes(b []byte) string {
+	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }

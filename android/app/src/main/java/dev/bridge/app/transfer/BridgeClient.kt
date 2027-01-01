@@ -20,6 +20,7 @@ import dev.bridge.app.data.RemoteFolderRootRecord
 import dev.bridge.app.data.TransferItemState
 import dev.bridge.app.data.TransferRecord
 import dev.bridge.app.data.TrustedDevice
+import dev.bridge.app.discovery.DiscoveredDevice
 import dev.bridge.app.relay.RelayTunnelManager
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -59,6 +60,138 @@ class BridgeClient(
     private fun peerBaseUrl(peer: TrustedDevice): String =
         if (peer.lastIp.isNotBlank() && peer.port > 0) "https://${peer.lastIp}:${peer.port}" else "https://relay.bridge.internal:443"
 
+    /**
+     * Probes a paired peer's direct LAN/VPN `/v1/health` endpoint over pinned TLS 1.3
+     * so devices show Online even on routers where mDNS multicast is flaky or blocked.
+     */
+    fun probePeerHealth(host: String, port: Int, expectedDeviceId: String): Boolean =
+        probePeerInfo(host, port, expectedDeviceId) != null
+
+    fun probePeerInfo(host: String, port: Int, expectedDeviceId: String): DiscoveredDevice? {
+        val cleanHost = host.trim()
+        if (cleanHost.isEmpty() || port <= 0 || expectedDeviceId.isBlank()) return null
+        return runCatching {
+            var verifiedPeer: VerifiedPeerCert? = null
+            val (sslCtx, tm) = identity.buildPinnedSSLContext(expectedDeviceId, null) { verifiedPeer = it }
+            val probeClient = OkHttpClient.Builder()
+                .sslSocketFactory(sslCtx.socketFactory, tm)
+                .hostnameVerifier { _, _ -> true }
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .readTimeout(2, TimeUnit.SECONDS)
+                .callTimeout(2, TimeUnit.SECONDS)
+                .build()
+            val req = Request.Builder()
+                .url("https://$cleanHost:$port/v1/health")
+                .get()
+                .build()
+            probeClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                val obj = JSONObject(body)
+                val reportedId = obj.optString("deviceId")
+                if (!verifiedPeer?.deviceId.equals(expectedDeviceId, ignoreCase = true) ||
+                    !reportedId.equals(expectedDeviceId, ignoreCase = true)
+                ) {
+                    return@use null
+                }
+                val batteryLevel = if (obj.has("batteryLevel") && !obj.isNull("batteryLevel")) {
+                    obj.optInt("batteryLevel").takeIf { it in 0..100 }
+                } else null
+                val charging = if (obj.has("charging") && !obj.isNull("charging")) {
+                    obj.optBoolean("charging")
+                } else null
+                DiscoveredDevice(
+                    deviceId = reportedId,
+                    name = obj.optString("name", "Device"),
+                    os = obj.optString("os", "desktop"),
+                    host = cleanHost,
+                    port = port,
+                    online = true,
+                    batteryLevel = batteryLevel,
+                    charging = charging,
+                )
+            }
+        }.getOrNull()
+    }
+
+    fun pingPeer(peer: TrustedDevice, reason: String = "ring") {
+        val client = tlsClient(peer.deviceId, null)
+        val payload = JSONObject().put("reason", reason)
+        val req = Request.Builder()
+            .url("${peerBaseUrl(peer)}/v1/ping")
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) error("Ping failed (${r.code})")
+        }
+    }
+
+    data class RelayProbeResult(
+        val reachable: Boolean,
+        val latencyMs: Long,
+        val mode: String = "",
+        val error: String = "",
+    )
+
+    fun probeRelayServer(rawUrl: String): RelayProbeResult {
+        val base = rawUrl.trim().trimEnd('/')
+        if (!base.startsWith("https://") && !base.startsWith("http://")) {
+            return RelayProbeResult(reachable = false, latencyMs = 0L, error = "URL must start with https:// or http://")
+        }
+        return runCatching {
+            val probeClient = OkHttpClient.Builder()
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(5, TimeUnit.SECONDS)
+                .callTimeout(5, TimeUnit.SECONDS)
+                .build()
+            val req = Request.Builder().url("$base/v1/relay/health").get().build()
+            val start = System.currentTimeMillis()
+            probeClient.newCall(req).execute().use { resp ->
+                val latency = (System.currentTimeMillis() - start).coerceAtLeast(0L)
+                if (!resp.isSuccessful) {
+                    return@use RelayProbeResult(reachable = false, latencyMs = latency, error = "HTTP ${resp.code} from relay")
+                }
+                val obj = JSONObject(resp.body?.string().orEmpty())
+                val status = obj.optString("status")
+                val mode = obj.optString("mode")
+                if (status == "ok" && mode == "zero-knowledge-tls13-passthrough") {
+                    RelayProbeResult(reachable = true, latencyMs = latency, mode = mode)
+                } else {
+                    RelayProbeResult(reachable = false, latencyMs = latency, mode = mode, error = "Unexpected mode: $mode")
+                }
+            }
+        }.getOrElse { err ->
+            RelayProbeResult(reachable = false, latencyMs = 0L, error = err.message ?: "Relay unreachable")
+        }
+    }
+
+    fun pushNotification(
+        peer: TrustedDevice,
+        appPackage: String,
+        appName: String,
+        title: String,
+        body: String,
+        otpCode: String,
+        postedAt: Long,
+    ) {
+        val client = tlsClient(peer.deviceId, null)
+        val payload = JSONObject().apply {
+            put("appPackage", appPackage)
+            put("appName", appName)
+            put("title", title)
+            put("body", body)
+            if (otpCode.isNotBlank()) put("otpCode", otpCode)
+            put("postedAt", postedAt)
+        }
+        val req = Request.Builder()
+            .url("${peerBaseUrl(peer)}/v1/notifications")
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) error("Notification mirror rejected (${r.code})")
+        }
+    }
+
     private fun tlsClient(
         expectedDeviceId: String?,
         expectedCertSha256: String?,
@@ -68,6 +201,10 @@ class BridgeClient(
         val builder = OkHttpClient.Builder()
             .sslSocketFactory(sslCtx.socketFactory, tm)
             .hostnameVerifier { _, _ -> true }
+            .dispatcher(okhttp3.Dispatcher().apply {
+                maxRequests = 16
+                maxRequestsPerHost = 6
+            })
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
@@ -317,13 +454,13 @@ class BridgeClient(
         val transferId = UUID.randomUUID().toString()
         cancelReasons.remove(transferId)
         val items = entries.mapIndexed { idx, (uri, relPath) ->
-            val (size, sha) = computeSizeAndSha256(resolver, uri)
+            val size = queryFileSize(resolver, uri)
             val totalChunks = if (size == 0L) 1 else ((size + CHUNK_SIZE - 1) / CHUNK_SIZE).toInt()
             TransferItemState(
                 itemIndex = idx,
                 relPath = relPath,
                 sizeBytes = size,
-                sha256Expected = sha,
+                sha256Expected = "",
                 chunkSize = CHUNK_SIZE.toLong(),
                 totalChunks = totalChunks,
                 sourceUri = uri.toString(),
@@ -413,57 +550,94 @@ class BridgeClient(
                 }
             }
 
-            var sentTotal = tr.items.sumOf { item ->
-                val missingCount = missingByItem[item.itemIndex]?.size ?: item.totalChunks
-                val doneChunks = (item.totalChunks - missingCount).coerceAtLeast(0)
-                (doneChunks.toLong() * item.chunkSize).coerceAtMost(item.sizeBytes)
-            }
-            tr = tr.copy(status = "in_progress", transferredBytes = sentTotal)
+            val sentTotal = java.util.concurrent.atomic.AtomicLong(
+                tr.items.sumOf { item ->
+                    val missingCount = missingByItem[item.itemIndex]?.size ?: item.totalChunks
+                    val doneChunks = (item.totalChunks - missingCount).coerceAtLeast(0)
+                    (doneChunks.toLong() * item.chunkSize).coerceAtMost(item.sizeBytes)
+                },
+            )
+            tr = tr.copy(status = "in_progress", transferredBytes = sentTotal.get())
             repo.upsertTransfer(tr)
 
             val started = System.currentTimeMillis()
-            var lastDbSaveMs = 0L
+            val lastDbSaveMs = java.util.concurrent.atomic.AtomicLong(0L)
+            val commitDigests = JSONArray()
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+            val inFlight = java.util.concurrent.Semaphore(4)
+            val firstError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+            val progressLock = Any()
 
-            for (item in tr.items) {
-                val missing = missingByItem[item.itemIndex] ?: (0 until item.totalChunks).toSet()
-                if (missing.isEmpty()) continue
-                val uri = Uri.parse(item.sourceUri)
-                resolver.openInputStream(uri)?.use { inp ->
-                    val buf = ByteArray(CHUNK_SIZE)
-                    var chunkIdx = 0
-                    while (true) {
-                        cancelReasons[tr.id]?.let { reason ->
-                            repo.upsertTransfer(tr.copy(status = reason))
-                            return
+            try {
+                for (item in tr.items) {
+                    val missing = missingByItem[item.itemIndex] ?: (0 until item.totalChunks).toSet()
+                    val md = MessageDigest.getInstance("SHA-256")
+                    val futures = mutableListOf<java.util.concurrent.Future<*>>()
+                    val uri = Uri.parse(item.sourceUri)
+                    resolver.openInputStream(uri)?.use { inp ->
+                        val buf = ByteArray(CHUNK_SIZE)
+                        var chunkIdx = 0
+                        while (true) {
+                            cancelReasons[tr.id]?.let { reason ->
+                                repo.upsertTransfer(tr.copy(status = reason))
+                                return
+                            }
+                            firstError.get()?.let { throw it }
+                            val read = readFully(inp, buf)
+                            if (read <= 0 && chunkIdx > 0) break
+                            val slice = if (read <= 0) ByteArray(0) else buf.copyOf(read)
+                            md.update(slice)
+                            if (chunkIdx in missing) {
+                                val currentIdx = chunkIdx
+                                val chunkHash = BridgeIdentity.sha256Hex(slice)
+                                inFlight.acquire()
+                                val f = pool.submit {
+                                    try {
+                                        if (firstError.get() != null || cancelReasons.containsKey(tr.id)) return@submit
+                                        putChunkWithRetry(client, baseUrl, tr.id, item.itemIndex, currentIdx, slice, chunkHash)
+                                        synchronized(item.receivedChunks) {
+                                            item.receivedChunks.add(currentIdx)
+                                        }
+                                        val totalNow = sentTotal.addAndGet(slice.size.toLong())
+                                        val elapsedSec = ((System.currentTimeMillis() - started).coerceAtLeast(100L)) / 1000.0
+                                        val now = System.currentTimeMillis()
+                                        val prevSave = lastDbSaveMs.get()
+                                        val persist = (now - prevSave) > 400L || currentIdx == item.totalChunks - 1
+                                        if (persist) lastDbSaveMs.set(now)
+                                        synchronized(progressLock) {
+                                            tr = tr.copy(
+                                                status = "in_progress",
+                                                transferredBytes = totalNow.coerceAtMost(tr.totalBytes),
+                                                speedBytesPerSec = (totalNow / elapsedSec).toLong(),
+                                            )
+                                            repo.upsertTransfer(tr, persistToDb = persist)
+                                        }
+                                    } catch (t: Throwable) {
+                                        firstError.compareAndSet(null, t)
+                                    } finally {
+                                        inFlight.release()
+                                    }
+                                }
+                                futures.add(f)
+                            }
+                            chunkIdx++
+                            if (read < CHUNK_SIZE) break
                         }
-                        val read = readFully(inp, buf)
-                        if (read <= 0 && chunkIdx > 0) break
-                        val slice = if (read <= 0) ByteArray(0) else buf.copyOf(read)
-                        if (chunkIdx in missing) {
-                            val chunkHash = BridgeIdentity.sha256Hex(slice)
-                            putChunkWithRetry(client, baseUrl, tr.id, item.itemIndex, chunkIdx, slice, chunkHash)
-                            item.receivedChunks.add(chunkIdx)
-                            sentTotal += slice.size
-                            val elapsedSec = ((System.currentTimeMillis() - started).coerceAtLeast(100L)) / 1000.0
-                            val now = System.currentTimeMillis()
-                            val persist = (now - lastDbSaveMs) > 400L || chunkIdx == item.totalChunks - 1
-                            if (persist) lastDbSaveMs = now
-                            tr = tr.copy(
-                                status = "in_progress",
-                                transferredBytes = sentTotal.coerceAtMost(tr.totalBytes),
-                                speedBytesPerSec = (sentTotal / elapsedSec).toLong(),
-                            )
-                            repo.upsertTransfer(tr, persistToDb = persist)
-                        }
-                        chunkIdx++
-                        if (read < CHUNK_SIZE) break
-                    }
-                } ?: error("Could not read ${item.relPath}")
+                    } ?: error("Could not read ${item.relPath}")
+
+                    futures.forEach { it.get() }
+                    firstError.get()?.let { throw it }
+                    val wholeFileSha = md.digest().joinToString("") { "%02x".format(it) }
+                    commitDigests.put(JSONObject().put("itemIndex", item.itemIndex).put("sha256", wholeFileSha))
+                }
+            } finally {
+                pool.shutdownNow()
             }
 
+            val commitBody = JSONObject().put("itemDigests", commitDigests).toString()
             val commitReq = Request.Builder()
                 .url("$baseUrl/v1/transfers/${tr.id}/commit")
-                .post(ByteArray(0).toRequestBody(null))
+                .post(commitBody.toRequestBody("application/json".toMediaType()))
                 .build()
             client.newCall(commitReq).execute().use { r ->
                 if (!r.isSuccessful) error("Commit failed (${r.code}): ${r.body?.string()}")
@@ -602,6 +776,45 @@ class BridgeClient(
                 direction = "sent",
                 contentType = repo.classifyClipboardType(text),
                 content = text,
+            )
+        )
+    }
+
+    fun pushClipboardImage(
+        peer: TrustedDevice,
+        imageBytes: ByteArray,
+        mimeType: String = "image/png",
+        fileName: String = "clipboard.png",
+    ) {
+        require(imageBytes.isNotEmpty() && imageBytes.size <= 8 * 1024 * 1024) {
+            "Clipboard image must be between 1 byte and 8 MiB"
+        }
+        val client = tlsClient(peer.deviceId, null)
+        val payload = JSONObject().apply {
+            put("senderDeviceId", identity.deviceId)
+            put("senderName", repo.getSettings().deviceName)
+            put("content", fileName)
+            put("contentType", "image")
+            put("imageBase64", android.util.Base64.encodeToString(imageBytes, android.util.Base64.NO_WRAP))
+            put("mimeType", mimeType)
+            put("fileName", fileName)
+            put("sentAt", System.currentTimeMillis())
+        }
+        val req = Request.Builder()
+            .url("${peerBaseUrl(peer)}/v1/clipboard")
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) error("Clipboard image rejected (${r.code}): ${r.body?.string()}")
+        }
+        repo.addClipboardItem(
+            ClipboardItem(
+                id = UUID.randomUUID().toString(),
+                peerDeviceId = peer.deviceId,
+                peerName = peer.name,
+                direction = "sent",
+                contentType = "image",
+                content = fileName,
             )
         )
     }
@@ -879,6 +1092,18 @@ class BridgeClient(
             if (c.moveToFirst()) return c.getString(0)
         }
         return uri.lastPathSegment ?: "bridge-file.bin"
+    }
+
+    private fun queryFileSize(resolver: ContentResolver, uri: Uri): Long {
+        resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) {
+                val sz = c.getLong(0)
+                if (sz >= 0L) return sz
+            }
+        }
+        return runCatching {
+            resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+        }.getOrDefault(-1L).let { if (it >= 0L) it else computeSizeAndSha256(resolver, uri).first }
     }
 
     private fun computeSizeAndSha256(resolver: ContentResolver, uri: Uri): Pair<Long, String> {

@@ -7,6 +7,7 @@ import type {
   ConflictPolicy,
   ExtensionConfig,
   LocalIdentityInfo,
+  RelayProbeResult,
   RelayStatus,
   Settings,
   UpdateCheckResult,
@@ -18,8 +19,8 @@ interface SettingsDialogProps {
   settings: Settings;
   identity: LocalIdentityInfo | null;
   relayStatus?: RelayStatus | null;
-  theme: 'dark' | 'light';
-  onThemeChange: (t: 'dark' | 'light') => void;
+  theme: 'system' | 'dark' | 'light';
+  onThemeChange: (t: 'system' | 'dark' | 'light') => void;
   onSaved: (next: Settings) => void;
 }
 
@@ -46,6 +47,10 @@ export function SettingsDialog({
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [extConfig, setExtConfig] = useState<ExtensionConfig | null>(null);
   const [extCopied, setExtCopied] = useState(false);
+  const [shellStatus, setShellStatus] = useState<{ installed: boolean; label: string } | null>(null);
+  const [shellBusy, setShellBusy] = useState(false);
+  const [testingRelay, setTestingRelay] = useState(false);
+  const [relayProbe, setRelayProbe] = useState<RelayProbeResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [updateError, setUpdateError] = useState('');
@@ -57,6 +62,7 @@ export function SettingsDialog({
     setExcludedText(settings.excludedClipboardApps.join(', '));
     if (open && isWailsRuntime()) {
       void bridgeApi.getExtensionConfig().then((cfg) => setExtConfig(cfg)).catch(() => {});
+      void bridgeApi.getShellIntegrationStatus().then((st) => setShellStatus(st)).catch(() => {});
       if (tab === 'audit') {
         void bridgeApi.listAuditLogs(50).then((logs) => setAuditLogs(logs ?? [])).catch(() => {});
       }
@@ -261,7 +267,7 @@ export function SettingsDialog({
             <div>
               <span className="mb-1 block text-xs font-medium text-[var(--text-primary)]">Appearance</span>
               <div className="flex gap-2">
-                {(['dark', 'light'] as const).map((mode) => (
+                {(['system', 'dark', 'light'] as const).map((mode) => (
                   <button
                     key={mode}
                     type="button"
@@ -272,7 +278,7 @@ export function SettingsDialog({
                         : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]'
                     }`}
                   >
-                    {mode === 'dark' ? 'Black (Default)' : 'Light'}
+                    {mode === 'system' ? 'System' : mode === 'dark' ? 'Dark' : 'Light'}
                   </button>
                 ))}
               </div>
@@ -294,6 +300,30 @@ export function SettingsDialog({
                 type="checkbox"
                 checked={form.clipboardSync}
                 onChange={(e) => setForm({ ...form, clipboardSync: e.target.checked })}
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between gap-3">
+              <span>Auto-sync new screenshots to online paired device</span>
+              <input
+                type="checkbox"
+                checked={Boolean(form.autoSyncScreenshots)}
+                onChange={(e) => setForm({ ...form, autoSyncScreenshots: e.target.checked })}
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between gap-3">
+              <span>Mirror Android notifications to this computer</span>
+              <input
+                type="checkbox"
+                checked={Boolean(form.notificationMirrorEnabled)}
+                onChange={(e) => setForm({ ...form, notificationMirrorEnabled: e.target.checked })}
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between gap-3">
+              <span>Auto-copy detected 2FA / OTP codes to clipboard</span>
+              <input
+                type="checkbox"
+                checked={Boolean(form.autoCopyOtp)}
+                onChange={(e) => setForm({ ...form, autoCopyOtp: e.target.checked })}
               />
             </label>
             <label className="flex cursor-pointer items-center justify-between gap-3">
@@ -344,15 +374,55 @@ export function SettingsDialog({
               />
             </div>
             {form.remoteRelayEnabled && (
-              <div className="space-y-1.5 pt-1">
-                <input
-                  type="url"
-                  value={form.relayServerUrl ?? ''}
-                  onChange={(e) => setForm({ ...form, relayServerUrl: e.target.value })}
-                  placeholder="https://relay.yourdomain.com:8443"
-                  aria-label="Zero-Knowledge Relay Server URL"
-                  className="mono w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]"
-                />
+              <div className="space-y-2 pt-1">
+                <div className="flex gap-2">
+                  <input
+                    type="url"
+                    value={form.relayServerUrl ?? ''}
+                    onChange={(e) => {
+                      setForm({ ...form, relayServerUrl: e.target.value });
+                      setRelayProbe(null);
+                    }}
+                    placeholder="https://relay.yourdomain.com:8443"
+                    aria-label="Zero-Knowledge Relay Server URL"
+                    className="mono flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]"
+                  />
+                  <button
+                    type="button"
+                    disabled={testingRelay || !(form.relayServerUrl ?? '').trim()}
+                    onClick={async () => {
+                      setTestingRelay(true);
+                      setRelayProbe(null);
+                      try {
+                        const res = await bridgeApi.testRelayServer((form.relayServerUrl ?? '').trim());
+                        setRelayProbe(res);
+                      } catch (err) {
+                        setRelayProbe({
+                          url: form.relayServerUrl ?? '',
+                          reachable: false,
+                          latencyMs: 0,
+                          error: err instanceof Error ? err.message : 'Probe failed',
+                        });
+                      } finally {
+                        setTestingRelay(false);
+                      }
+                    }}
+                    className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-50"
+                  >
+                    {testingRelay ? 'Testing…' : 'Test Relay'}
+                  </button>
+                </div>
+                {relayProbe && (
+                  <div
+                    className={`text-[11px] ${
+                      relayProbe.reachable ? 'text-[var(--accent-success)]' : 'text-[var(--accent-danger)]'
+                    }`}
+                  >
+                    {relayProbe.reachable
+                      ? `Reachable · ${relayProbe.latencyMs}ms · TLS 1.3 Passthrough`
+                      : relayProbe.error || 'Relay unreachable'}
+                  </div>
+                )}
                 {relayStatus && (
                   <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
                     <span
@@ -367,9 +437,49 @@ export function SettingsDialog({
                     </span>
                   </div>
                 )}
+                <p className="text-[10.5px] text-[var(--text-secondary)]">
+                  Tip: Direct Tailscale / WireGuard VPN peers connect peer-to-peer with zero relay needed.
+                </p>
               </div>
             )}
           </div>
+
+          {shellStatus && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs">
+              <div className="min-w-0 flex-1">
+                <div className="font-medium text-[var(--text-primary)]">
+                  Right-Click Send Integration
+                </div>
+                <div className="text-[11px] text-[var(--text-secondary)]">
+                  {shellStatus.label}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={shellBusy}
+                onClick={async () => {
+                  setShellBusy(true);
+                  setError('');
+                  try {
+                    if (shellStatus.installed) {
+                      await bridgeApi.uninstallShellIntegration();
+                    } else {
+                      await bridgeApi.installShellIntegration();
+                    }
+                    const next = await bridgeApi.getShellIntegrationStatus();
+                    setShellStatus(next);
+                  } catch (e) {
+                    setError(e instanceof Error ? e.message : 'Unable to update shell integration');
+                  } finally {
+                    setShellBusy(false);
+                  }
+                }}
+                className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-50"
+              >
+                {shellBusy ? 'Updating…' : shellStatus.installed ? 'Remove' : 'Install'}
+              </button>
+            </div>
+          )}
 
           {extConfig?.running && (
             <div className="space-y-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs">

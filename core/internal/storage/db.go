@@ -42,9 +42,12 @@ type Settings struct {
 	DownloadDir         string         `json:"downloadDir"`
 	Port                int            `json:"port"`
 	ConflictPolicy      ConflictPolicy `json:"conflictPolicy"`
-	AutoAcceptTrusted   bool           `json:"autoAcceptTrusted"`
-	ClipboardSync       bool           `json:"clipboardSync"`
-	QuietMode             bool           `json:"quietMode"`
+	AutoAcceptTrusted         bool           `json:"autoAcceptTrusted"`
+	ClipboardSync             bool           `json:"clipboardSync"`
+	AutoSyncScreenshots       bool           `json:"autoSyncScreenshots"`
+	NotificationMirrorEnabled bool           `json:"notificationMirrorEnabled"`
+	AutoCopyOTP               bool           `json:"autoCopyOtp"`
+	QuietMode                 bool           `json:"quietMode"`
 	LaunchAtStartup       bool           `json:"launchAtStartup"`
 	ExcludedClipboardApps []string       `json:"excludedClipboardApps"`
 	RemoteRelayEnabled    bool           `json:"remoteRelayEnabled"`

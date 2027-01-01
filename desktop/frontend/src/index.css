@@ -13,6 +13,7 @@
   --accent-warning: #d4943a;
   --accent-danger: #c85a5a;
   --focus-ring: #f5f5f5;
+  --dialog-shadow: 0 20px 50px rgb(0 0 0 / 0.35);
   scrollbar-color: #3d3d3d #090909;
   accent-color: #2e9e6b;
 }
@@ -30,6 +31,7 @@
   --accent-warning: #a66c1c;
   --accent-danger: #a83c3c;
   --focus-ring: #111111;
+  --dialog-shadow: 0 20px 50px rgb(0 0 0 / 0.14);
   scrollbar-color: #b8b8b8 #f7f7f7;
 }
 
@@ -58,7 +60,8 @@ body,
   margin: 0;
   background-color: var(--bg-canvas);
   color: var(--text-primary);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
+  font-family: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   -webkit-font-smoothing: antialiased;
 }
 
@@ -67,7 +70,7 @@ body,
 }
 
 .mono {
-  font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+  font-family: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
 }
 
 :where(button, a, input, select, textarea, [tabindex]):focus-visible {
@@ -80,7 +83,8 @@ dialog {
   background-color: var(--bg-surface);
   color: var(--text-primary);
   border: 1px solid var(--border-subtle);
-  border-radius: 8px;
+  border-radius: 12px;
+  box-shadow: var(--dialog-shadow);
   padding: 0;
   margin: auto;
   max-width: min(560px, calc(100vw - 32px));

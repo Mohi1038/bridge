@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bridge-connect/bridge/core/internal/browse"
@@ -35,8 +37,10 @@ import (
 )
 
 const (
-	maxJSONBodyBytes = 2 * 1024 * 1024
-	maxChunkBytes    = 8 * 1024 * 1024
+	maxJSONBodyBytes          = 2 * 1024 * 1024
+	maxClipboardImageBodyBytes = 16 * 1024 * 1024
+	maxClipboardImageRawBytes  = 8 * 1024 * 1024
+	maxChunkBytes             = 8 * 1024 * 1024
 )
 
 // Event represents a real-time notification sent to the desktop/mobile UI.
@@ -45,13 +49,30 @@ type Event struct {
 	Payload any    `json:"payload"`
 }
 
-// ClipboardPushPayload is sent over mTLS when pushing clipboard text or URLs.
+// ClipboardPushPayload is sent over mTLS when pushing clipboard text, URLs, or images.
 type ClipboardPushPayload struct {
 	SenderDeviceID string `json:"senderDeviceId"`
 	SenderName     string `json:"senderName"`
 	Content        string `json:"content"`
 	ContentType    string `json:"contentType"`
+	ImageBase64    string `json:"imageBase64,omitempty"`
+	MimeType       string `json:"mimeType,omitempty"`
+	FileName       string `json:"fileName,omitempty"`
 	SentAt         int64  `json:"sentAt"`
+}
+
+// MirroredNotification captures an incoming Android notification mirrored over mTLS.
+type MirroredNotification struct {
+	ID         string `json:"id"`
+	DeviceID   string `json:"deviceId"`
+	PeerName   string `json:"peerName"`
+	AppPackage string `json:"appPackage"`
+	AppName    string `json:"appName"`
+	Title      string `json:"title"`
+	Body       string `json:"body"`
+	OTPCode    string `json:"otpCode,omitempty"`
+	PostedAt   int64  `json:"postedAt"`
+	ReceivedAt int64  `json:"receivedAt"`
 }
 
 // Node hosts the TLS 1.3 HTTPS/WebSocket server and manages outbound chunked transfers.
@@ -76,9 +97,11 @@ type Node struct {
 	lastEmit     map[string]time.Time
 	peerClients  map[string]*http.Client
 	wsConns      map[string]*websocket.Conn
-	relayDial    func(ctx context.Context, deviceID string) (net.Conn, error)
-	relayConns   chan net.Conn
-	relayStop    chan struct{}
+	relayDial       func(ctx context.Context, deviceID string) (net.Conn, error)
+	relayConns      chan net.Conn
+	relayStop       chan struct{}
+	batteryProvider func() (level int, charging bool, ok bool)
+	mirroredNotifs  []MirroredNotification
 }
 
 // NewNode constructs a Bridge protocol server/client node.
@@ -127,6 +150,13 @@ func (n *Node) SetBrowseService(svc *browse.Service) {
 	n.mu.Unlock()
 }
 
+// SetBatteryProvider attaches an optional host battery level/charging reader for /v1/health.
+func (n *Node) SetBatteryProvider(fn func() (level int, charging bool, ok bool)) {
+	n.mu.Lock()
+	n.batteryProvider = fn
+	n.mu.Unlock()
+}
+
 // AcceptRelayConn hands an accepted raw relay byte stream to the node's TLS 1.3 mTLS listener.
 func (n *Node) AcceptRelayConn(rawConn net.Conn) {
 	n.mu.RLock()
@@ -171,6 +201,8 @@ func (n *Node) Start(listenAddr string) error {
 	mux.HandleFunc("GET /v1/browse/roots", n.requireTrustedPeer(n.handleBrowseRoots))
 	mux.HandleFunc("GET /v1/browse/{folderId}/list", n.requireTrustedPeer(n.handleBrowseList))
 	mux.HandleFunc("GET /v1/browse/{folderId}/pull", n.requireTrustedPeer(n.handleBrowsePull))
+	mux.HandleFunc("POST /v1/notifications", n.requireTrustedPeer(n.handleNotificationMirror))
+	mux.HandleFunc("POST /v1/ping", n.requireTrustedPeer(n.handlePing))
 	mux.HandleFunc("GET /v1/ws", n.requireTrustedPeer(n.handleWebSocket))
 
 	srv := &http.Server{
@@ -316,7 +348,8 @@ func (n *Node) clientForPeer(peer storage.TrustedDevice) *http.Client {
 				}
 				return nil, err
 			},
-			MaxIdleConnsPerHost: 4,
+			MaxIdleConnsPerHost: 8,
+			MaxConnsPerHost:     8,
 			IdleConnTimeout:     90 * time.Second,
 		},
 	}
@@ -407,7 +440,7 @@ func (n *Node) requireTrustedPeer(next func(http.ResponseWriter, *http.Request, 
 
 func (n *Node) handleHealth(w http.ResponseWriter, r *http.Request) {
 	cfg := n.getSettings()
-	writeJSON(w, http.StatusOK, discovery.HealthInfo{
+	info := discovery.HealthInfo{
 		ProtocolVersion: "BRIDGE/1",
 		DeviceID:        n.identity.DeviceID,
 		Name:            cfg.DeviceName,
@@ -415,7 +448,162 @@ func (n *Node) handleHealth(w http.ResponseWriter, r *http.Request) {
 		PublicKeyB64:    n.identity.PublicKeyBase64(),
 		CertSHA256:      n.identity.CertSHA256,
 		Port:            n.Port(),
+	}
+	n.mu.RLock()
+	bp := n.batteryProvider
+	n.mu.RUnlock()
+	if bp != nil {
+		if lvl, chg, ok := bp(); ok && lvl >= 0 && lvl <= 100 {
+			info.BatteryLevel = &lvl
+			info.Charging = &chg
+		}
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (n *Node) handlePing(w http.ResponseWriter, r *http.Request, peer storage.TrustedDevice) {
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	_ = decodeJSONLimited(r.Body, &body)
+	reason := strings.TrimSpace(body.Reason)
+	if reason == "" {
+		reason = "ring"
+	}
+	_ = n.store.RecordAuditLog("device_ping", peer.DeviceID, fmt.Sprintf("Ping (%s) received from %s", reason, peer.Name), "info")
+	n.emit(Event{
+		Type: "device:ping",
+		Payload: map[string]string{
+			"deviceId": peer.DeviceID,
+			"peerName": peer.Name,
+			"reason":   reason,
+		},
 	})
+	cfg := n.getSettings()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"deviceId": n.identity.DeviceID,
+		"name":     cfg.DeviceName,
+	})
+}
+
+var otpDigitsOnlyRe = `0123456789`
+
+func isValidOTP(code string) bool {
+	if len(code) < 4 || len(code) > 8 {
+		return false
+	}
+	for i := 0; i < len(code); i++ {
+		if !strings.ContainsRune(otpDigitsOnlyRe, rune(code[i])) {
+			return false
+		}
+	}
+	return true
+}
+
+func (n *Node) handleNotificationMirror(w http.ResponseWriter, r *http.Request, peer storage.TrustedDevice) {
+	cfg := n.getSettings()
+	if !cfg.NotificationMirrorEnabled {
+		writeJSONError(w, http.StatusForbidden, "notification mirroring is disabled on this device")
+		return
+	}
+	var payload struct {
+		AppPackage string `json:"appPackage"`
+		AppName    string `json:"appName"`
+		Title      string `json:"title"`
+		Body       string `json:"body"`
+		OTPCode    string `json:"otpCode"`
+		PostedAt   int64  `json:"postedAt"`
+	}
+	if err := decodeJSONLimited(r.Body, &payload); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	title := strings.TrimSpace(payload.Title)
+	body := strings.TrimSpace(payload.Body)
+	if title == "" && body == "" {
+		writeJSONError(w, http.StatusBadRequest, "empty notification")
+		return
+	}
+	otp := strings.TrimSpace(payload.OTPCode)
+	if !isValidOTP(otp) {
+		otp = intel.ExtractOTP(title, body)
+	}
+	appName := strings.TrimSpace(payload.AppName)
+	if appName == "" {
+		appName = payload.AppPackage
+	}
+	if appName == "" {
+		appName = "Phone"
+	}
+	postedAt := payload.PostedAt
+	if postedAt <= 0 {
+		postedAt = time.Now().UnixMilli()
+	}
+	notif := MirroredNotification{
+		ID:         uuid.NewString(),
+		DeviceID:   peer.DeviceID,
+		PeerName:   peer.Name,
+		AppPackage: strings.TrimSpace(payload.AppPackage),
+		AppName:    appName,
+		Title:      title,
+		Body:       body,
+		OTPCode:    otp,
+		PostedAt:   postedAt,
+		ReceivedAt: time.Now().UnixMilli(),
+	}
+	n.mu.Lock()
+	n.mirroredNotifs = append([]MirroredNotification{notif}, n.mirroredNotifs...)
+	if len(n.mirroredNotifs) > 50 {
+		n.mirroredNotifs = n.mirroredNotifs[:50]
+	}
+	n.mu.Unlock()
+	n.emit(Event{Type: "notification:received", Payload: notif})
+	writeJSON(w, http.StatusOK, notif)
+}
+
+// ListMirroredNotifications returns the most recent mirrored notifications (newest first).
+func (n *Node) ListMirroredNotifications() []MirroredNotification {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	out := make([]MirroredNotification, len(n.mirroredNotifs))
+	copy(out, n.mirroredNotifs)
+	return out
+}
+
+// DismissMirroredNotification removes a single mirrored notification by ID.
+func (n *Node) DismissMirroredNotification(id string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for i, it := range n.mirroredNotifs {
+		if it.ID == id {
+			n.mirroredNotifs = append(n.mirroredNotifs[:i], n.mirroredNotifs[i+1:]...)
+			return
+		}
+	}
+}
+
+// PingPeer sends an authenticated ping/ring alert to a trusted peer over mTLS.
+func (n *Node) PingPeer(ctx context.Context, peer storage.TrustedDevice, addr, reason string) error {
+	if strings.TrimSpace(reason) == "" {
+		reason = "ring"
+	}
+	raw, _ := json.Marshal(map[string]string{"reason": reason})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+addr+"/v1/ping", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := n.clientForPeer(peer).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return fmt.Errorf("ping failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	return nil
 }
 
 func (n *Node) handlePairRequest(w http.ResponseWriter, r *http.Request) {
@@ -758,6 +946,21 @@ func (n *Node) handleCommitTransfer(w http.ResponseWriter, r *http.Request, peer
 		return
 	}
 
+	var commitReq transfer.CommitRequest
+	if r.Body != nil {
+		dec := json.NewDecoder(io.LimitReader(r.Body, maxJSONBodyBytes))
+		if err := dec.Decode(&commitReq); err != nil && !errors.Is(err, io.EOF) {
+			writeJSONError(w, http.StatusBadRequest, "invalid commit payload: "+err.Error())
+			return
+		}
+	}
+	commitDigests := make(map[int]string, len(commitReq.ItemDigests))
+	for _, d := range commitReq.ItemDigests {
+		if strings.TrimSpace(d.SHA256) != "" {
+			commitDigests[d.ItemIndex] = strings.TrimSpace(d.SHA256)
+		}
+	}
+
 	cfg := n.getSettings()
 	savedPaths := make([]string, 0, len(tr.Items))
 
@@ -775,19 +978,29 @@ func (n *Node) handleCommitTransfer(w http.ResponseWriter, r *http.Request, peer
 			_ = os.Truncate(item.StagingPath, item.SizeBytes)
 		}
 
+		expectedSHA := item.SHA256Expected
+		if commitSHA := commitDigests[item.ItemIndex]; commitSHA != "" {
+			if expectedSHA != "" && !strings.EqualFold(expectedSHA, commitSHA) {
+				_ = n.store.UpdateTransferStatus(tr.ID, storage.StatusFailed, -1, "commit digest conflicts with manifest digest")
+				writeJSONError(w, http.StatusUnprocessableEntity, "commit digest conflicts with manifest digest")
+				return
+			}
+			expectedSHA = commitSHA
+		}
+
 		destPath, err := transfer.ResolveSafeDestination(cfg.DownloadDir, item.RelPath)
 		if err != nil {
 			_ = n.store.UpdateTransferStatus(tr.ID, storage.StatusFailed, -1, err.Error())
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		res, err := transfer.PromoteStagedFile(item.StagingPath, destPath, item.SHA256Expected, tr.ConflictPolicy)
+		res, err := transfer.PromoteStagedFile(item.StagingPath, destPath, expectedSHA, tr.ConflictPolicy)
 		if err != nil {
 			_ = n.store.UpdateTransferStatus(tr.ID, storage.StatusFailed, -1, err.Error())
 			writeJSONError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
-		actualSHA := item.SHA256Expected
+		actualSHA := expectedSHA
 		if res.Status == "completed" {
 			if h, err := transfer.FileSHA256(res.FinalPath); err == nil {
 				actualSHA = h
@@ -841,10 +1054,74 @@ func (n *Node) handleClipboardPush(w http.ResponseWriter, r *http.Request, peer 
 		return
 	}
 	var payload ClipboardPushPayload
-	if err := decodeJSONLimited(r.Body, &payload); err != nil {
+	dec := json.NewDecoder(io.LimitReader(r.Body, maxClipboardImageBodyBytes))
+	if err := dec.Decode(&payload); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+
+	if payload.ContentType == "image" && payload.ImageBase64 != "" {
+		rawImg, err := base64.StdEncoding.DecodeString(payload.ImageBase64)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid imageBase64")
+			return
+		}
+		if len(rawImg) == 0 || len(rawImg) > maxClipboardImageRawBytes {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "clipboard image exceeds 8 MiB limit")
+			return
+		}
+		mimeType, ext, ok := sniffClipboardImage(rawImg)
+		if !ok {
+			writeJSONError(w, http.StatusUnsupportedMediaType, "only PNG and JPEG clipboard images are supported")
+			return
+		}
+		baseName := filepath.Base(strings.TrimSpace(payload.FileName))
+		if baseName == "" || baseName == "." || baseName == "/" {
+			baseName = fmt.Sprintf("clipboard-%d%s", time.Now().UnixMilli(), ext)
+		}
+		clipDir := filepath.Join(cfg.DownloadDir, "Clipboard")
+		if err := os.MkdirAll(clipDir, 0o755); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		destPath, err := transfer.ResolveSafeDestination(clipDir, baseName)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := os.WriteFile(destPath, rawImg, 0o600); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		entry := storage.ClipboardEntry{
+			ID:           uuid.NewString(),
+			PeerDeviceID: peer.DeviceID,
+			PeerName:     peer.Name,
+			Direction:    "received",
+			ContentType:  "image",
+			Content:      destPath,
+			SHA256:       transfer.HashBytes(rawImg),
+			CreatedAt:    time.Now().UnixMilli(),
+		}
+		if err := n.store.AddClipboardEntry(entry); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		n.emit(Event{Type: "clipboard:image_received", Payload: map[string]any{
+			"entry":    entry,
+			"path":     destPath,
+			"mimeType": mimeType,
+		}})
+		n.emit(Event{Type: "clipboard:received", Payload: entry})
+		if n.inbox != nil {
+			if it, err := n.inbox.IngestClipboard(entry, ""); err == nil {
+				n.emit(Event{Type: "inbox:updated", Payload: it})
+			}
+		}
+		writeJSON(w, http.StatusOK, entry)
+		return
+	}
+
 	if strings.TrimSpace(payload.Content) == "" {
 		writeJSONError(w, http.StatusBadRequest, "empty clipboard content")
 		return
@@ -861,6 +1138,18 @@ func (n *Node) handleClipboardPush(w http.ResponseWriter, r *http.Request, peer 
 		}
 	}
 	writeJSON(w, http.StatusOK, entry)
+}
+
+func sniffClipboardImage(data []byte) (mimeType, ext string, ok bool) {
+	if len(data) >= 8 &&
+		data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47 &&
+		data[4] == 0x0D && data[5] == 0x0A && data[6] == 0x1A && data[7] == 0x0A {
+		return "image/png", ".png", true
+	}
+	if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+		return "image/jpeg", ".jpg", true
+	}
+	return "", "", false
 }
 
 func (n *Node) handleHandoffPush(w http.ResponseWriter, r *http.Request, peer storage.TrustedDevice) {
@@ -1074,7 +1363,7 @@ func (n *Node) SendFiles(ctx context.Context, peer storage.TrustedDevice, addr s
 	if chunkSize <= 0 {
 		chunkSize = transfer.DefaultChunkSize
 	}
-	specs, kind, err := transfer.ScanLocalPaths(paths)
+	specs, kind, err := transfer.ScanLocalPathsFast(paths)
 	if err != nil {
 		return nil, err
 	}
@@ -1271,6 +1560,64 @@ func (n *Node) PushClipboard(ctx context.Context, peer storage.TrustedDevice, ad
 	return n.clipboard.RecordLocalSent(peer.DeviceID, peer.Name, content)
 }
 
+// PushClipboardImage sends a PNG/JPEG clipboard image (up to 8 MiB) over mTLS to a trusted peer.
+func (n *Node) PushClipboardImage(ctx context.Context, peer storage.TrustedDevice, addr string, imgBytes []byte, mimeType, fileName string) (storage.ClipboardEntry, error) {
+	if !peer.AllowClipboard {
+		return storage.ClipboardEntry{}, errors.New("clipboard permission disabled for peer")
+	}
+	if len(imgBytes) == 0 || len(imgBytes) > maxClipboardImageRawBytes {
+		return storage.ClipboardEntry{}, errors.New("clipboard image must be between 1 byte and 8 MiB")
+	}
+	sniffed, ext, ok := sniffClipboardImage(imgBytes)
+	if !ok {
+		return storage.ClipboardEntry{}, errors.New("unsupported clipboard image format (PNG/JPEG only)")
+	}
+	if mimeType == "" {
+		mimeType = sniffed
+	}
+	if strings.TrimSpace(fileName) == "" {
+		fileName = fmt.Sprintf("clipboard-%d%s", time.Now().UnixMilli(), ext)
+	}
+	cfg := n.getSettings()
+	payload := ClipboardPushPayload{
+		SenderDeviceID: n.identity.DeviceID,
+		SenderName:     cfg.DeviceName,
+		Content:        fileName,
+		ContentType:    "image",
+		ImageBase64:    base64.StdEncoding.EncodeToString(imgBytes),
+		MimeType:       mimeType,
+		FileName:       fileName,
+		SentAt:         time.Now().UnixMilli(),
+	}
+	raw, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+addr+"/v1/clipboard", bytes.NewReader(raw))
+	if err != nil {
+		return storage.ClipboardEntry{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := n.clientForPeer(peer).Do(req)
+	if err != nil {
+		return storage.ClipboardEntry{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return storage.ClipboardEntry{}, fmt.Errorf("clipboard image push rejected (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	entry := storage.ClipboardEntry{
+		ID:           uuid.NewString(),
+		PeerDeviceID: peer.DeviceID,
+		PeerName:     peer.Name,
+		Direction:    "sent",
+		ContentType:  "image",
+		Content:      fileName,
+		SHA256:       transfer.HashBytes(imgBytes),
+		CreatedAt:    time.Now().UnixMilli(),
+	}
+	_ = n.store.AddClipboardEntry(entry)
+	return entry, nil
+}
+
 // SendHandoff transmits a validated HandoffPackage over pinned mTLS to a paired peer.
 func (n *Node) SendHandoff(ctx context.Context, peer storage.TrustedDevice, addr string, pkg storage.HandoffPackage) (storage.HandoffPackage, error) {
 	raw, err := json.Marshal(pkg)
@@ -1305,7 +1652,7 @@ func (n *Node) sendInitAndCommitText(ctx context.Context, tr *storage.TransferRe
 			return err
 		}
 	}
-	return n.callCommit(ctx, client, tr.PeerAddr, tr.ID)
+	return n.callCommit(ctx, client, tr.PeerAddr, tr.ID, nil)
 }
 
 func (n *Node) runOutboundTransfer(parentCtx context.Context, transferID string, peer storage.TrustedDevice) {
@@ -1368,53 +1715,122 @@ func (n *Node) runOutboundTransfer(parentCtx context.Context, transferID string,
 	}
 
 	startTime := time.Now()
-	var sessionBytes int64
+	var sessionBytes atomic.Int64
+	var dbMu sync.Mutex
+	digests := make([]transfer.CommitItemDigest, 0, len(tr.Items))
 
+	failTransfer := func(err error) {
+		if ctx.Err() == nil && err != nil {
+			_ = n.store.UpdateTransferStatus(tr.ID, storage.StatusFailed, -1, err.Error())
+			if updated, _ := n.store.GetTransfer(tr.ID); updated != nil {
+				n.emit(Event{Type: "transfer:updated", Payload: updated})
+			}
+		}
+	}
+
+	const chunkWorkers = 4
 	for _, item := range tr.Items {
 		missing, ok := missingMap[item.ItemIndex]
 		if !ok {
 			missing = transfer.MissingChunksFromBitmap(item.ChunkBitmap, item.TotalChunks)
 		}
-		for _, chunkIdx := range missing {
-			if ctx.Err() != nil {
-				return
+
+		var hashWg sync.WaitGroup
+		var computedSHA string
+		var hashErr error
+		if item.SHA256Expected == "" {
+			hashWg.Add(1)
+			go func(srcPath string) {
+				defer hashWg.Done()
+				computedSHA, hashErr = transfer.FileSHA256(srcPath)
+			}(item.SourcePath)
+		} else {
+			computedSHA = item.SHA256Expected
+		}
+
+		if len(missing) > 0 {
+			workerCtx, cancelWorkers := context.WithCancel(ctx)
+			chunkJobs := make(chan int, len(missing))
+			for _, idx := range missing {
+				chunkJobs <- idx
 			}
-			chunkData, chunkSHA, err := transfer.ReadFileChunk(item.SourcePath, chunkIdx, item.ChunkSize, item.SizeBytes)
-			if err != nil {
-				_ = n.store.UpdateTransferStatus(tr.ID, storage.StatusFailed, -1, err.Error())
-				return
-			}
-			if err := n.putChunkWithRetry(ctx, client, tr.PeerAddr, tr.ID, item.ItemIndex, chunkIdx, chunkData, chunkSHA); err != nil {
-				if ctx.Err() == nil {
-					_ = n.store.UpdateTransferStatus(tr.ID, storage.StatusFailed, -1, err.Error())
-					if updated, _ := n.store.GetTransfer(tr.ID); updated != nil {
-						n.emit(Event{Type: "transfer:updated", Payload: updated})
-					}
+			close(chunkJobs)
+
+			var firstErr error
+			var errMu sync.Mutex
+			setErr := func(err error) {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+					cancelWorkers()
 				}
-				return
+				errMu.Unlock()
 			}
 
-			_, _, _ = n.store.MarkChunkReceived(tr.ID, item.ItemIndex, chunkIdx, int64(len(chunkData)))
-			sessionBytes += int64(len(chunkData))
-			if chunkIdx == item.TotalChunks-1 || n.shouldEmitProgress(tr.ID) {
-				elapsed := time.Since(startTime).Seconds()
-				speed := int64(0)
-				if elapsed > 0.05 {
-					speed = int64(float64(sessionBytes) / elapsed)
-				}
-				if updated, err := n.store.GetTransfer(tr.ID); err == nil && updated != nil {
-					updated.SpeedBytesPerSec = speed
-					n.emit(Event{Type: "transfer:updated", Payload: updated})
-				}
+			nWorkers := chunkWorkers
+			if len(missing) < nWorkers {
+				nWorkers = len(missing)
 			}
+			var wg sync.WaitGroup
+			for w := 0; w < nWorkers; w++ {
+				wg.Add(1)
+				go func(it storage.TransferItem) {
+					defer wg.Done()
+					for chunkIdx := range chunkJobs {
+						if workerCtx.Err() != nil {
+							return
+						}
+						chunkData, chunkSHA, err := transfer.ReadFileChunk(it.SourcePath, chunkIdx, it.ChunkSize, it.SizeBytes)
+						if err != nil {
+							setErr(err)
+							return
+						}
+						if err := n.putChunkWithRetry(workerCtx, client, tr.PeerAddr, tr.ID, it.ItemIndex, chunkIdx, chunkData, chunkSHA); err != nil {
+							setErr(err)
+							return
+						}
+						dbMu.Lock()
+						_, _, _ = n.store.MarkChunkReceived(tr.ID, it.ItemIndex, chunkIdx, int64(len(chunkData)))
+						dbMu.Unlock()
+						totalNow := sessionBytes.Add(int64(len(chunkData)))
+						if chunkIdx == it.TotalChunks-1 || n.shouldEmitProgress(tr.ID) {
+							elapsed := time.Since(startTime).Seconds()
+							speed := int64(0)
+							if elapsed > 0.05 {
+								speed = int64(float64(totalNow) / elapsed)
+							}
+							if updated, err := n.store.GetTransfer(tr.ID); err == nil && updated != nil {
+								updated.SpeedBytesPerSec = speed
+								n.emit(Event{Type: "transfer:updated", Payload: updated})
+							}
+						}
+					}
+				}(item)
+			}
+			wg.Wait()
+			cancelWorkers()
+			if firstErr != nil {
+				hashWg.Wait()
+				failTransfer(firstErr)
+				return
+			}
+		}
+
+		hashWg.Wait()
+		if hashErr != nil {
+			failTransfer(hashErr)
+			return
+		}
+		if computedSHA != "" {
+			digests = append(digests, transfer.CommitItemDigest{
+				ItemIndex: item.ItemIndex,
+				SHA256:    computedSHA,
+			})
 		}
 	}
 
-	if err := n.callCommit(ctx, client, tr.PeerAddr, tr.ID); err != nil {
-		_ = n.store.UpdateTransferStatus(tr.ID, storage.StatusFailed, -1, err.Error())
-		if updated, _ := n.store.GetTransfer(tr.ID); updated != nil {
-			n.emit(Event{Type: "transfer:updated", Payload: updated})
-		}
+	if err := n.callCommit(ctx, client, tr.PeerAddr, tr.ID, digests); err != nil {
+		failTransfer(err)
 		return
 	}
 
@@ -1551,10 +1967,18 @@ func (n *Node) putChunkWithRetry(ctx context.Context, client *http.Client, addr,
 	return lastErr
 }
 
-func (n *Node) callCommit(ctx context.Context, client *http.Client, addr, transferID string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+addr+"/v1/transfers/"+transferID+"/commit", nil)
+func (n *Node) callCommit(ctx context.Context, client *http.Client, addr, transferID string, digests []transfer.CommitItemDigest) error {
+	var body io.Reader
+	if len(digests) > 0 {
+		raw, _ := json.Marshal(transfer.CommitRequest{ItemDigests: digests})
+		body = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+addr+"/v1/transfers/"+transferID+"/commit", body)
 	if err != nil {
 		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := client.Do(req)
 	if err != nil {

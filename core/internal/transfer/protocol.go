@@ -68,6 +68,17 @@ type StatusResponse struct {
 	Items            []ItemStatus           `json:"items"`
 }
 
+// CommitItemDigest reports a whole-file SHA-256 computed during streaming upload.
+type CommitItemDigest struct {
+	ItemIndex int    `json:"itemIndex"`
+	SHA256    string `json:"sha256"`
+}
+
+// CommitRequest optionally supplies whole-file digests calculated while streaming chunks.
+type CommitRequest struct {
+	ItemDigests []CommitItemDigest `json:"itemDigests,omitempty"`
+}
+
 // CommitResponse is returned by POST /v1/transfers/{id}/commit.
 type CommitResponse struct {
 	TransferID string                 `json:"transferId"`
@@ -105,6 +116,16 @@ type LocalFileSpec struct {
 
 // ScanLocalPaths expands files and directories recursively into sanitized LocalFileSpecs.
 func ScanLocalPaths(paths []string) (specs []LocalFileSpec, kind string, err error) {
+	return scanLocalPaths(paths, true)
+}
+
+// ScanLocalPathsFast expands files and directories recursively without pre-hashing
+// their contents so large transfers start streaming immediately.
+func ScanLocalPathsFast(paths []string) (specs []LocalFileSpec, kind string, err error) {
+	return scanLocalPaths(paths, false)
+}
+
+func scanLocalPaths(paths []string, preHash bool) (specs []LocalFileSpec, kind string, err error) {
 	kind = "file"
 	seenRel := make(map[string]struct{})
 	for _, rawPath := range paths {
@@ -143,9 +164,12 @@ func ScanLocalPaths(paths []string) (specs []LocalFileSpec, kind string, err err
 				if err != nil {
 					return err
 				}
-				digest, err := FileSHA256(p)
-				if err != nil {
-					return err
+				var digest string
+				if preHash {
+					digest, err = FileSHA256(p)
+					if err != nil {
+						return err
+					}
 				}
 				if _, dup := seenRel[sanitized]; !dup {
 					seenRel[sanitized] = struct{}{}
@@ -167,9 +191,12 @@ func ScanLocalPaths(paths []string) (specs []LocalFileSpec, kind string, err err
 			if err != nil {
 				return nil, "", err
 			}
-			digest, err := FileSHA256(cleanAbs)
-			if err != nil {
-				return nil, "", err
+			var digest string
+			if preHash {
+				digest, err = FileSHA256(cleanAbs)
+				if err != nil {
+					return nil, "", err
+				}
 			}
 			specs = append(specs, LocalFileSpec{
 				SourcePath: cleanAbs,

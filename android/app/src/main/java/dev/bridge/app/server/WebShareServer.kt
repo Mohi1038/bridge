@@ -1,15 +1,21 @@
 package dev.bridge.app.server
 
 import android.content.ContentResolver
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import dev.bridge.app.crypto.BridgeIdentity
 import dev.bridge.app.data.BridgeRepository
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.io.OutputStream
+import java.security.DigestOutputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
@@ -225,15 +231,6 @@ class WebShareServer(
                 val idx = lines[i].indexOf(':')
                 if (idx > 0) headers[lines[i].substring(0, idx).trim().lowercase()] = lines[i].substring(idx + 1).trim()
             }
-            val contentLen = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 512 * 1024) ?: 0
-            val body = ByteArray(contentLen)
-            var off = 0
-            while (off < contentLen) {
-                val n = inp.read(body, off, contentLen - off)
-                if (n <= 0) break
-                off += n
-            }
-
             val segs = path.trim('/').split('/')
             if (segs.size < 2 || segs[0] != "s") {
                 writeText(out, 404, "text/plain", "Not found")
@@ -243,9 +240,24 @@ class WebShareServer(
             val token = segs[1]
             val link = links[token]
             if (link == null || !link.isActive()) {
-                writeHtml(out, 410, renderHtml("Link expired", "<p style='color:#999'>This temporary Bridge link is no longer active.</p>"))
+                writeHtml(out, 410, renderHtml("Link expired", "<p class='sub'>This temporary Bridge link is no longer active.</p>"))
                 stopIfIdle()
                 return
+            }
+
+            val isStreamingUpload = method == "POST" && segs.size == 3 && segs[2] == "upload"
+            val body = if (isStreamingUpload) {
+                ByteArray(0)
+            } else {
+                val contentLen = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 512 * 1024) ?: 0
+                val buf = ByteArray(contentLen)
+                var off = 0
+                while (off < contentLen) {
+                    val n = inp.read(buf, off, contentLen - off)
+                    if (n <= 0) break
+                    off += n
+                }
+                buf
             }
 
             if (method == "POST" && segs.size == 3 && segs[2] == "auth") {
@@ -273,15 +285,14 @@ class WebShareServer(
             val authed = isPinAuthorized(headers["cookie"].orEmpty(), link)
             if (!authed) {
                 val errBanner = if (parseQueryParam(query, "err") == "1") {
-                    "<p style='color:#D65A5A;font-size:12px;margin:0 0 8px'>Incorrect PIN. Please try again.</p>"
+                    "<p class='err' role='alert'>Incorrect PIN. Please try again.</p>"
                 } else ""
                 val form = """
-                    <p style='color:#999;font-size:13px'>Enter PIN to access "${escapeHtml(link.title)}".</p>
+                    <p class='sub'>Enter PIN to access "${escapeHtml(link.title)}".</p>
                     $errBanner
                     <form method='post' action='/s/${escapeHtml(token)}/auth'>
-                      <input name='pin' type='password' placeholder='Access PIN' required autofocus
-                        style='width:100%;padding:10px;background:#090909;color:#F5F5F5;border:1px solid #292929;border-radius:6px;margin-bottom:10px'/>
-                      <button type='submit' style='width:100%;padding:10px;background:#F5F5F5;color:#090909;border:0;border-radius:6px;font-weight:600'>Unlock</button>
+                      <input name='pin' type='password' placeholder='Access PIN' required autofocus class='field'/>
+                      <button type='submit' class='btn'>Unlock</button>
                     </form>
                 """.trimIndent()
                 writeHtml(out, 200, renderHtml("PIN Required", form))
@@ -292,25 +303,100 @@ class WebShareServer(
                 val devName = escapeHtml(repo.getSettings().deviceName)
                 if (link.mode == "download") {
                     val sb = StringBuilder()
-                    sb.append("<p style='color:#999;font-size:13px'>Shared from $devName over local Wi-Fi.</p>")
+                    sb.append("<p class='sub'>Shared from $devName over local Wi-Fi.</p>")
                     if (link.textContent.isNotEmpty()) {
-                        sb.append("<pre style='background:#090909;border:1px solid #292929;border-radius:6px;padding:12px;white-space:pre-wrap;word-break:break-word;font-size:12px'>${escapeHtml(link.textContent)}</pre>")
+                        sb.append("<pre class='note'>${escapeHtml(link.textContent)}</pre>")
                     }
                     if (link.sourceUri != null) {
-                        sb.append("<a href='/s/${escapeHtml(token)}/file' style='display:block;text-align:center;padding:10px;background:#F5F5F5;color:#090909;border-radius:6px;text-decoration:none;font-weight:600;font-size:13px;margin-top:12px'>Download ${escapeHtml(link.fileName)}</a>")
+                        sb.append("<a href='/s/${escapeHtml(token)}/file' class='btn'>Download ${escapeHtml(link.fileName)}</a>")
                     }
                     writeHtml(out, 200, renderHtml(escapeHtml(link.title), sb.toString()))
                 } else {
                     val dropHtml = """
-                        <p style='color:#999;font-size:13px'>Send a note or link directly to $devName's Bridge Inbox.</p>
+                        <p class='sub'>Send files or a note directly to $devName's Bridge Inbox—no app required.</p>
+                        <form method='post' action='/s/${escapeHtml(token)}/upload' enctype='multipart/form-data' style='margin-bottom:16px'>
+                          <input class='field' type='file' name='files' multiple required/>
+                          <button type='submit' class='btn'>Upload Files to $devName</button>
+                        </form>
+                        <hr style='border:0;border-top:1px solid var(--border);margin:14px 0'/>
                         <form method='post' action='/s/${escapeHtml(token)}/note'>
-                          <textarea name='text' rows='4' required placeholder='Paste link or note...'
-                            style='width:100%;padding:10px;background:#090909;color:#F5F5F5;border:1px solid #292929;border-radius:6px;margin-bottom:10px'></textarea>
-                          <button type='submit' style='width:100%;padding:10px;background:#F5F5F5;color:#090909;border:0;border-radius:6px;font-weight:600'>Send to Inbox</button>
+                          <textarea name='text' rows='3' required placeholder='Or paste a link or note...' class='field'></textarea>
+                          <button type='submit' class='btn'>Send Note to Inbox</button>
                         </form>
                     """.trimIndent()
                     writeHtml(out, 200, renderHtml(escapeHtml(link.title), dropHtml))
                 }
+                return
+            }
+
+            if (isStreamingUpload && link.mode == "receive") {
+                val boundary = MultipartStreamParser.extractBoundary(headers["content-type"].orEmpty())
+                if (boundary == null) {
+                    writeHtml(out, 400, renderHtml("Invalid Upload", "<p class='err'>Expected multipart/form-data upload.</p>"))
+                    return
+                }
+                val allowed = synchronized(lock) {
+                    if (!link.isActive()) false else {
+                        link.usedCount++
+                        true
+                    }
+                }
+                if (!allowed) {
+                    writeHtml(out, 410, renderHtml("Upload limit reached", "<p class='err'>This temporary upload link is no longer active.</p>"))
+                    stopIfIdle()
+                    return
+                }
+                val savedNames = mutableListOf<String>()
+                val uploadRes = runCatching {
+                    s.soTimeout = 120_000
+                    val maxBytes = 512L * 1024L * 1024L
+                    MultipartStreamParser.parse(inp, boundary, maxBytes) { part ->
+                        val tempFile = File.createTempFile("ws-", ".part", repo.stagingDir)
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        val fileOut = DigestOutputStream(FileOutputStream(tempFile), digest)
+                        object : OutputStream() {
+                            private var size = 0L
+                            override fun write(b: Int) {
+                                fileOut.write(b)
+                                size++
+                            }
+                            override fun write(b: ByteArray, off: Int, len: Int) {
+                                fileOut.write(b, off, len)
+                                size += len
+                            }
+                            override fun close() {
+                                fileOut.close()
+                                if (size > 0L) {
+                                    val shaHex = digest.digest().joinToString("") { "%02x".format(it) }
+                                    val savedPath = saveUploadedFile(tempFile, part.fileName, part.contentType)
+                                    if (savedPath != null) {
+                                        repo.createLocalInboxFile(
+                                            fileName = part.fileName,
+                                            localPath = savedPath,
+                                            sha256 = shaHex,
+                                            mimeType = part.contentType,
+                                            sizeBytes = size,
+                                            tags = listOf("browser-drop"),
+                                            deviceName = "Browser Drop",
+                                        )
+                                        savedNames.add(part.fileName)
+                                    }
+                                }
+                                tempFile.delete()
+                            }
+                        }
+                    }
+                }
+                if (uploadRes.isFailure) {
+                    writeHtml(out, 400, renderHtml("Upload Failed", "<p class='err'>${escapeHtml(uploadRes.exceptionOrNull()?.message ?: "Upload interrupted.")}</p>"))
+                } else if (savedNames.isEmpty()) {
+                    writeHtml(out, 400, renderHtml("No Files Selected", "<p class='err'>Choose at least one non-empty file to upload.</p>"))
+                } else {
+                    val listItems = savedNames.joinToString("") { "<div class='sub' style='margin:4px 0'>• ${escapeHtml(it)}</div>" }
+                    val html = "<p class='ok' style='margin-bottom:10px'>Uploaded ${savedNames.size} file(s) to Bridge Inbox.</p>$listItems<a href='/s/${escapeHtml(token)}' class='btn' style='margin-top:14px'>Send More</a>"
+                    writeHtml(out, 200, renderHtml("Upload Complete", html))
+                }
+                stopIfIdle()
                 return
             }
 
@@ -369,9 +455,9 @@ class WebShareServer(
                     }
                     val title = note.lineSequence().firstOrNull { it.isNotBlank() }?.take(60) ?: "Browser Drop"
                     repo.createLocalInboxNote(title, note, listOf("browser-drop"), "Browser Drop")
-                    writeHtml(out, 200, renderHtml("Delivered", "<p style='color:#2E9E6B;font-size:13px'>Saved to Bridge Inbox.</p>"))
+                    writeHtml(out, 200, renderHtml("Delivered", "<p class='ok'>Saved to Bridge Inbox.</p>"))
                 } else {
-                    writeHtml(out, 400, renderHtml("Empty Note", "<p style='color:#D65A5A'>Note cannot be empty.</p>"))
+                    writeHtml(out, 400, renderHtml("Empty Note", "<p class='err'>Note cannot be empty.</p>"))
                 }
                 stopIfIdle()
                 return
@@ -384,12 +470,36 @@ class WebShareServer(
     private fun renderHtml(heading: String, innerHtml: String): String = """
         <!doctype html><html lang='en'><head><meta charset='utf-8'>
         <meta name='viewport' content='width=device-width,initial-scale=1'>
-        <title>bridge · $heading</title></head>
-        <body style='margin:0;min-height:100vh;background:#090909;color:#F5F5F5;font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:flex;align-items:center;justify-content:center;padding:20px'>
-          <main style='width:100%;max-width:460px;background:#151515;border:1px solid #292929;border-radius:8px;padding:20px'>
-            <div style='font-size:15px;font-weight:600;border-bottom:1px solid #292929;padding-bottom:10px;margin-bottom:14px'>bridge</div>
-            <h1 style='font-size:17px;margin:0 0 8px'>$heading</h1>
+        <title>bridge · $heading</title>
+        <style>
+          :root{color-scheme:dark light;--bg:#090909;--surface:#151515;--border:#292929;--border-strong:#3E3E3E;--text:#F5F5F5;--muted:#9A9A9A;--ok:#2E9E6B;--err:#D65A5A;--accent-bg:#F5F5F5;--accent-fg:#090909;--shadow:0 18px 50px rgba(0,0,0,.45)}
+          @media (prefers-color-scheme:light){:root{--bg:#F6F7F9;--surface:#FFFFFF;--border:#E4E7EC;--border-strong:#C9CFD8;--text:#111418;--muted:#5C6470;--ok:#1C7D52;--err:#C03939;--accent-bg:#111418;--accent-fg:#FFFFFF;--shadow:0 16px 42px rgba(17,20,24,.08)}}
+          *{box-sizing:border-box}
+          body{margin:0;min-height:100dvh;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,sans-serif;display:flex;align-items:center;justify-content:center;padding:20px;-webkit-font-smoothing:antialiased}
+          main{width:100%;max-width:460px;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:24px;box-shadow:var(--shadow)}
+          .brand{display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border);padding-bottom:14px;margin-bottom:18px}
+          .mark{width:24px;height:24px;border-radius:6px;background:var(--accent-bg);color:var(--accent-fg);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+          .brand-name{font-size:16px;font-weight:600;letter-spacing:-.025em}
+          h1{font-size:18px;font-weight:600;letter-spacing:-.015em;margin:0 0 8px;word-break:break-word}
+          .sub{color:var(--muted);font-size:13px;line-height:1.45;margin:0 0 14px}
+          .ok{color:var(--ok);font-size:13px;margin:0}
+          .err{color:var(--err);font-size:12px;margin:0 0 10px}
+          .field{width:100%;padding:10px 12px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;margin-bottom:10px;font-size:13px;font-family:inherit}
+          .field:focus{outline:none;border-color:var(--border-strong)}
+          .btn{display:block;width:100%;text-align:center;padding:10px 14px;background:var(--accent-bg);color:var(--accent-fg);border:0;border-radius:8px;text-decoration:none;font-weight:600;font-size:13px;cursor:pointer;margin-top:4px}
+          .note{background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:12px;white-space:pre-wrap;word-break:break-word;font-size:12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;margin:0 0 12px;max-height:260px;overflow:auto}
+          .foot{margin-top:20px;padding-top:14px;border-top:1px solid var(--border);font-size:11px;color:var(--muted);text-align:center}
+          .foot a{color:var(--text);text-decoration:none;font-weight:500}
+        </style></head>
+        <body>
+          <main>
+            <div class='brand'>
+              <span class='mark' aria-hidden='true'><svg width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><path d='M5 17C7.5 11 11.5 11 14 17'/><path d='M10 7C12.5 13 16.5 13 19 7'/></svg></span>
+              <span class='brand-name'>bridge</span>
+            </div>
+            <h1>$heading</h1>
             $innerHtml
+            <div class='foot'>Powered by <a href='https://mohi1038.github.io/bridge/' target='_blank' rel='noopener noreferrer'>Bridge</a> · Local LAN transfer · Zero cloud</div>
           </main>
         </body></html>
     """.trimIndent()
@@ -464,6 +574,27 @@ class WebShareServer(
         out.write(hdr.toByteArray(Charsets.US_ASCII))
         out.write(bytes)
         out.flush()
+    }
+
+    private fun saveUploadedFile(tempFile: File, fileName: String, contentType: String): String? {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+            put(MediaStore.Downloads.MIME_TYPE, contentType.ifBlank { "application/octet-stream" })
+            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Bridge")
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+        return runCatching {
+            resolver.openOutputStream(uri)?.use { outStream ->
+                tempFile.inputStream().use { inStream -> inStream.copyTo(outStream, 128 * 1024) }
+            } ?: error("Could not open MediaStore stream")
+            val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+            resolver.update(uri, done, null, null)
+            uri.toString()
+        }.onFailure {
+            resolver.delete(uri, null, null)
+        }.getOrNull()
     }
 
     private fun parseQueryParam(encoded: String, key: String): String {

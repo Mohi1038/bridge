@@ -1,20 +1,24 @@
-# Bridge `v0.2.2` Launch Checklist & Distribution Kit
+# Bridge `v0.3.0` Launch Checklist & Distribution Kit
 
-Everything needed to cut `v0.2.2`, capture high-converting demo media, publish to package managers/directories, and launch across communities.
+Everything needed to verify `v0.3.0`, publish to package managers/directories, and launch across communities with the full `v0.3.0` story.
 
 ---
 
-## 1. Cut & Verify the `v0.2.2` Release
+## 1. Cut & Verify the `v0.3.0` Release
 
-1. ~~Tag and push `v0.2.2` and approve the `android-release` deployment gate.~~ **Done:** [`v0.2.2` release](https://github.com/Mohi1038/bridge/releases/tag/v0.2.2) published with all release assets, `SHA256SUMS`, and GitHub build provenance attestations.
-2. ~~Verify `SHA256SUMS` and `gh attestation verify` against the downloaded release artifacts.~~ **Done** (see verification summary; `shasum -a 256 -c SHA256SUMS` + `gh attestation verify`).
-3. **Install the signed minified release APK** (`Bridge-v0.2.2-android.apk`) on a physical Android phone and verify:
-   - QR pairing and manual IP pairing (confirm **Trust Device** / **Confirm SAS & Trust** gate works on both ends).
-   - File transfer > 4 MiB + pause/resume + SHA-256 match.
+1. ~~Tag and push `v0.3.0` and approve the `android-release` deployment gate.~~ **Done:** [`v0.3.0` release](https://github.com/Mohi1038/bridge/releases/tag/v0.3.0) published with all release assets, `SHA256SUMS`, and GitHub build provenance attestations.
+2. ~~Verify `SHA256SUMS` and rebuild local `/Applications/Bridge.app` on `v0.3.0`.~~ **Done.**
+3. **Smoke-test the signed release APK** (`Bridge-v0.3.0-android.apk`) on a physical Android phone:
+   - QR pairing and manual IP pairing (confirm one-time **Auto-Accept** setup inside pairing / SAS verification cards works cleanly).
+   - 4-worker parallel streaming transfer > 4 MiB + pause/resume + commit-time SHA-256 verification.
+   - Android Notification Mirroring → instant desktop 2FA/OTP auto-copy banner.
+   - Bidirectional PNG/JPEG image clipboard sync + opt-in Auto-Screenshot Sync.
+   - Direct Share targets in the Android Share Sheet + streaming multipart uploads on Web Share.
+   - Native macOS Finder Quick Action (`Send with Bridge`) + `bridge send` / `bridge ping` CLI subcommands.
    - Document Scan + offline OCR arrives searchable in Desktop Inbox (`Cmd/Ctrl+K`).
-   - Temporary LAN Web Share with PIN submits via `POST /s/<token>/auth` (no `?pin=` in URL) and rate-limits after 5 bad attempts.
+   - Battery % telemetry + Ring/Ping device + Relay health probe diagnostics.
+   - Temporary LAN Web Share with PIN submits via `POST /s/<token>/auth` and rate-limits after 5 bad attempts.
    - Browser extension connects to `http://127.0.0.1:53318` and rejects non-loopback endpoints.
-   - Launching Bridge on macOS with Clipboard Sync OFF does not trigger any System Events / clipboard prompt.
 
 ---
 
@@ -31,18 +35,20 @@ Studio clean-white assets are generated and embedded in `README.md`:
 
 ## 3. Distribution Channels
 
-### A. Homebrew Tap (macOS) — Live
-Published at `https://github.com/Mohi1038/homebrew-tap` (`Casks/bridge.rb`, pinned to `v0.2.2`):
+### A. Homebrew Tap (macOS) — Live (`brew style` clean)
+Published at `https://github.com/Mohi1038/homebrew-tap` (`Casks/bridge.rb`, pinned to `v0.3.0`):
 
 ```ruby
 cask "bridge" do
-  version "0.2.2"
-  sha256 "915a47bbeb1166b31a4f066928026b8ccaa1d1e4b333875e86d7c0a4f3e75295"
+  version "0.3.0"
+  sha256 "07b52d96efdf6448a5be764ad27fea503879007a71f6d102d2b0be2008d088af"
 
   url "https://github.com/Mohi1038/bridge/releases/download/v#{version}/Bridge-v#{version}-macos-universal.zip"
   name "Bridge"
-  desc "Local-first device layer for Mac/PC and Android with mTLS 1.3, OCR inbox, and relay"
+  desc "Local-first file transfer, OCR inbox, clipboard sync, and mTLS 1.3 relay"
   homepage "https://github.com/Mohi1038/bridge"
+
+  depends_on :macos
 
   app "Bridge.app"
 
@@ -51,7 +57,7 @@ cask "bridge" do
   end
 
   zap trash: [
-    "~/Library/Application Support/Bridge",
+    "~/.bridge",
     "~/Library/LaunchAgents/dev.bridge.app.plist",
   ]
 end
@@ -77,55 +83,62 @@ Importable JSON config is committed at [`docs/bridge-obtainium.json`](bridge-obt
 ```
 
 ### C. Store & Directory Submissions
-- **IzzyOnDroid / F-Droid:** Fastlane metadata & screenshots are ready at [`fastlane/metadata/android/en-US/`](../fastlane/metadata/android/en-US/) — submit using the template in [`docs/directory-submissions.md`](directory-submissions.md#1-izzyondroid-android). (Clearly notes `play-services-mlkit-document-scanner` dependency.)
-- **Chrome Web Store (\$5 one-time fee):** Ready-to-paste listing, MV3 permission justifications, and public Privacy Policy URL are in [`docs/chrome-web-store.md`](chrome-web-store.md). Upload `Bridge-v0.2.2-browser-extension.zip`.
-- **WinGet:** Ready-to-submit `1.6.0` manifests are in [`packaging/winget/`](../packaging/winget/) — follow [`docs/directory-submissions.md`](directory-submissions.md#2-winget-microsoftwinget-pkgs).
+- **Obtainium (Android Auto-Updates — Active):** Import [`docs/bridge-obtainium.json`](bridge-obtainium.json) or paste `https://raw.githubusercontent.com/Mohi1038/bridge/main/docs/bridge-obtainium.json`. *(IzzyOnDroid is skipped: migrated to Codeberg and disallows AI-assisted code, APKs >30 MB, and Play Services ML Kit.)*
+- **Chrome Web Store (\$5 one-time fee):** Ready-to-paste listing, MV3 permission justifications, and public Privacy Policy URL are in [`docs/chrome-web-store.md`](chrome-web-store.md). Upload `Bridge-v0.3.0-browser-extension.zip`.
+- **WinGet:** Upstream PR open at [`microsoft/winget-pkgs#522972`](https://github.com/microsoft/winget-pkgs/pull/522972) (CLA signed; waiting on Microsoft's rate-limited validation pipeline). Manifests committed in [`packaging/winget/`](../packaging/winget/).
+- **GitHub Awesome Lists:** PRs open on [`jaywcjlove/awesome-mac#7137`](https://github.com/jaywcjlove/awesome-mac/pull/7137) and [`serhii-londar/open-source-mac-os-apps#3418`](https://github.com/serhii-londar/open-source-mac-os-apps/pull/3418). See [`docs/directory-submissions.md`](directory-submissions.md) for manual human-only notes on `Lissy93/awesome-privacy` and `awesome-selfhosted` (eligible April 2027).
 - **Homebrew Tap Future Updates:** Run [`scripts/update-homebrew-cask.sh`](../scripts/update-homebrew-cask.sh) `vX.Y.Z [--push]` after each new release tag.
-- **AlternativeTo & GitHub Awesome Lists:** Copy-paste entries for AlternativeTo, `awesome-selfhosted`, and `awesome-privacy` are in [`docs/directory-submissions.md`](directory-submissions.md).
-- **GitHub Repo Settings:** GitHub Discussions and discovery topics (`local-first`, `file-transfer`, `android`, `macos`, `wails`, `golang`, `mtls`, `self-hosted`, `ocr`, `privacy`, `zero-knowledge`) are enabled on `Mohi1038/bridge`.
+- **AlternativeTo:** Ready-to-paste entry is in [`docs/directory-submissions.md`](directory-submissions.md).
+- **GitHub Repo Settings:** GitHub Discussions and discovery topics are enabled on `Mohi1038/bridge`.
 
 ---
 
-## 4. Launch Post Drafts
+## 4. Launch Post Drafts (`v0.3.0`)
 
 Post in waves over 3–5 days (not all in one hour) so you can reply quickly to every comment.
 
-### Wave 1: `r/macapps` / `r/androidapps` (Attach 20s native video directly!)
-**Title:** `I built Bridge — a local-first AirDrop + Scan-to-Desktop OCR + Browser Handoff app for Mac & Android (open source, zero accounts)`
+### Wave 1: `r/macapps` / `r/androidapps` (Attach `docs/assets/bridge-demo.mp4` directly!)
+**Title:** `I built Bridge v0.3.0 — local-first AirDrop + instant 2FA OTP copy + image clipboard + OCR inbox for Mac & Android (open source, zero accounts)`
 
 **Top comment:**
 > Website & downloads: https://mohi1038.github.io/bridge/
 > Repo: https://github.com/Mohi1038/bridge
 >
-> I use a MacBook + Android phone and wanted something beyond one-off file drops:
-> - **Scan to Desktop:** scan a doc on Android with on-device offline OCR → lands as a searchable PDF in Mac Inbox (`Cmd+K` finds text inside it).
-> - **Resumable 4 MiB chunked transfers** with SHA-256 verification and conflict policies.
-> - **1-click Browser Handoff** (Chrome/Brave/Edge MV3 extension over loopback Bearer auth).
-> - **Guest / iOS Browser Drop** via expiring PIN-protected QR links.
-> - **Strict TLS 1.3 mTLS** with ECDSA P-256 SPKI pinning, clipboard OTP/secret blocking, and zero telemetry.
+> I use a MacBook + Android phone and wanted something closer to Apple Continuity without any cloud or accounts. `v0.3.0` ships:
+> - **Instant 2FA/OTP auto-copy & Notification Mirroring:** Android notifications mirror over mTLS and incoming OTP codes auto-copy on your Mac.
+> - **Bidirectional image clipboard + Auto-Screenshot Sync:** copy a PNG/JPEG on either device (with OTP/password-manager guards), or auto-send new screenshots.
+> - **Native Right-Click Send + CLI + Direct Share:** macOS Finder Quick Action (`Send with Bridge`), Windows Explorer integration, Android Direct Share targets, and `bridge send/ping/devices/share`.
+> - **4-worker streaming transfers + Scan-to-Desktop OCR:** parallel `4 MiB` chunks with SHA-256 verification and offline OCR scans indexed in SQLite FTS5 (`Cmd+K` finds text inside scans in `1.7 ms`).
+> - **Guest / iOS Browser Drop** via expiring PIN-protected QR links with streaming multipart uploads.
+> - **Strict TLS 1.3 mTLS** with ECDSA P-256 SPKI pinning, one-time Auto-Accept setup, Battery % / Ring Ping, and zero telemetry.
 >
-> Note: macOS/Windows builds aren't notarized yet (README explains Gatekeeper/SmartScreen + `SHA256SUMS` / `gh attestation verify`), and there's no iOS native app yet. Feedback and bug reports welcome!
+> Install on macOS: `brew tap Mohi1038/tap && brew install --cask bridge`
+>
+> Caveats: macOS/Windows binaries aren't notarized yet (README explains Gatekeeper/SmartScreen + `SHA256SUMS` / `gh attestation verify`), and there's no native iOS app yet (iPhones use the guest QR Browser Drop). Feedback and bug reports welcome!
 
 ### Wave 2: `r/selfhosted`
-**Title:** `Bridge v0.2.2 – Local-first Mac/PC ↔ Android file & context layer with multi-arch Docker peer + self-hostable zero-knowledge TLS 1.3 relay`
+**Title:** `Bridge v0.3.0 – Local-first Mac/PC ↔ Android device layer with 1-click self-hosted zero-knowledge TLS 1.3 relay`
 
 **Body highlights:**
-- Direct LAN first, automatic Tailscale/WireGuard VPN (`100.64.0.0/10`) detection, optional zero-knowledge TCP/TLS 1.3 passthrough relay (`-relay-server :8443`) that never terminates inner device mTLS or stores files.
+- Direct LAN first, automatic Tailscale/WireGuard VPN (`100.64.0.0/10`) classification, and an optional zero-knowledge TCP/TLS 1.3 passthrough relay (`-relay-server :8443`) that never terminates inner device mTLS or stores files.
+- **1-click cloud deploy templates** included under `deploy/relay/`: `fly.toml`, `render.yaml`, and `docker-compose.yml` + `Caddyfile`, plus built-in Relay health probe diagnostics in Desktop & Android Settings.
 - Headless peer runs as `ghcr.io/mohi1038/bridge:latest` (`linux/amd64` + `linux/arm64`).
-- Opt-in read-only remote folder browsing (`/v1/browse/*`), temporary expiring QR links for non-Bridge devices, and full threat model in `docs/threat-model.md`.
-- Link: https://github.com/Mohi1038/bridge
+- Full `v0.3.0` additions: Android Notification Mirroring & 2FA OTP auto-copy, bidirectional image clipboard + Auto-Screenshot Sync, 4-worker parallel streaming chunks with commit-time SHA-256 verification, read-only remote folder browsing (`/v1/browse/*`), and temporary PIN-protected QR Web Share.
+- Threat model: `docs/threat-model.md` · Repo: https://github.com/Mohi1038/bridge
 
 ### Wave 3: Hacker News (`Show HN`)
 **Title:** `Show HN: Bridge – Local-first Mac/PC to Android layer with mTLS 1.3, OCR inbox, and relay`
 
 **First comment:**
-> Bridge is a local-first Go + Wails + Kotlin/Compose personal device layer connecting macOS, Windows, Linux, and Android without accounts or telemetry.
+> Bridge (`v0.3.0`) is a local-first Go + Wails + Kotlin/Compose personal device layer connecting macOS, Windows, Linux, and Android without accounts, ads, or telemetry.
 >
 > Technical highlights:
 > - Mutual TLS 1.3 with ECDSA P-256 keys, `bridge://<spki-sha256>` SAN binding, SPKI pinning across leaf cert renewals, and `X25519MLKEM768` hybrid key exchange in Go 1.26.
-> - `4 MiB` resumable chunked HTTP streaming with SQLite chunk bitmaps and per-chunk SHA-256.
-> - Pure-Go SQLite FTS5 Universal Search (`<2ms` across 10k items) indexing Inbox, on-device OCR text layers, Handoffs, clipboard history, and transfers.
-> - Opt-in zero-knowledge relay splicing opaque end-to-end mTLS byte streams (no inner TLS termination, no disk storage).
+> - Zero-pre-hash streaming `4 MiB` chunked transfers with 4 concurrent upload workers, SQLite chunk bitmaps, per-chunk `X-Chunk-SHA256`, and commit-time full-file digest verification (`HTTP 422` on tamper).
+> - Pure-Go SQLite FTS5 Universal Search (`1.7 ms` across 10k items) indexing Inbox, offline OCR text layers, Handoffs, clipboard history, and transfers.
+> - Android Notification Mirroring + local 2FA/OTP extraction, bidirectional PNG/JPEG image clipboard (8 MiB cap, anti-loop ring buffer, secret/OTP guards), and opt-in Auto-Screenshot Sync.
+> - Native OS shell integration (macOS Finder Quick Action, Windows Explorer, Android Direct Share targets), `bridge` CLI, and streaming RFC 2046 multipart Web Share uploads.
+> - Opt-in zero-knowledge relay splicing opaque end-to-end mTLS byte streams (no inner TLS termination, no disk storage) with ready-to-deploy Fly.io / Render / Docker Compose + Caddy templates and in-app health probing.
 > - Automated CI: `go test -race`, `govulncheck`, Android JUnit cross-platform SAS golden vectors, SHA-pinned Actions, and GitHub build provenance attestations.
 >
 > Current caveats: not yet independently audited, macOS/Windows binaries aren't signed/notarized yet, and iOS uses the temporary Browser Drop page rather than a native app.
@@ -134,4 +147,4 @@ Post in waves over 3–5 days (not all in one hour) so you can reply quickly to 
 > Threat model: https://github.com/Mohi1038/bridge/blob/main/docs/threat-model.md
 
 ### Wave 4: `r/privacy` / `r/opensource` / Mastodon (`#selfhosted`, `#FOSS`)
-Focus on: zero accounts, zero telemetry, published threat model, Private Vulnerability Reporting enabled, clipboard secret/OTP/password-manager blocking, offline OCR, and reproducible checksums + provenance attestations.
+Focus on: zero accounts, zero telemetry, published threat model, Private Vulnerability Reporting enabled, clipboard secret/OTP/password-manager blocking, offline OCR, strict loopback-only browser extension, 1-click self-hosted zero-knowledge relay, and reproducible `SHA256SUMS` + GitHub provenance attestations (`gh attestation verify`).

@@ -1,0 +1,6 @@
+{$RELAY_DOMAIN} {
+	# Preserve HTTP/1.1 Upgrade / 101 Switching Protocols for opaque TLS 1.3 passthrough tunnels.
+	reverse_proxy relay:8443 {
+		flush_interval -1
+	}
+}

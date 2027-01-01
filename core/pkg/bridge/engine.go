@@ -604,6 +604,53 @@ func (e *Engine) probeTrustedPeers(ctx context.Context) {
 	wg.Wait()
 }
 
+// SetBatteryProvider registers a callback returning host battery level (0..100) and charging state.
+func (e *Engine) SetBatteryProvider(fn func() (level int, charging bool, ok bool)) {
+	if e.node != nil {
+		e.node.SetBatteryProvider(fn)
+	}
+}
+
+// MirroredNotification is re-exported for desktop/CLI consumers.
+type MirroredNotification = server.MirroredNotification
+
+// RelayProbeResult is re-exported for desktop/CLI relay diagnostics.
+type RelayProbeResult = relay.RelayProbeResult
+
+// TestRelayServer checks reachability and TLS 1.3 passthrough mode of a Relay Server URL.
+func (e *Engine) TestRelayServer(ctx context.Context, rawURL string) RelayProbeResult {
+	return relay.ProbeRelay(ctx, rawURL)
+}
+
+// DefaultRelayURL returns any build-time configured default relay URL.
+func DefaultRelayURL() string {
+	return relay.DefaultRelayURL
+}
+
+// ListMirroredNotifications returns recent mirrored Android notifications (newest first).
+func (e *Engine) ListMirroredNotifications() []MirroredNotification {
+	if e.node == nil {
+		return nil
+	}
+	return e.node.ListMirroredNotifications()
+}
+
+// DismissMirroredNotification removes a mirrored notification by ID.
+func (e *Engine) DismissMirroredNotification(id string) {
+	if e.node != nil {
+		e.node.DismissMirroredNotification(id)
+	}
+}
+
+// PingDevice sends a ring/ping alert to a paired trusted device over mTLS.
+func (e *Engine) PingDevice(ctx context.Context, deviceID, reason string) error {
+	peer, addr, err := e.resolveTrustedPeerAddr(deviceID)
+	if err != nil {
+		return err
+	}
+	return e.node.PingPeer(ctx, peer, addr, reason)
+}
+
 // ListDiscoveredPeers returns discovered LAN/VPN peers merged with active WebSocket peers
 // and optional encrypted Relay presence.
 func (e *Engine) ListDiscoveredPeers() []discovery.DiscoveredPeer {
@@ -850,6 +897,47 @@ func (e *Engine) BroadcastClipboard(ctx context.Context, content, sourceApp stri
 		}
 	}
 	return sent, "", nil
+}
+
+// BroadcastClipboardImage pushes a copied PNG/JPEG image to all eligible paired peers.
+func (e *Engine) BroadcastClipboardImage(ctx context.Context, imgBytes []byte, mimeType, sourceApp string) (int, error) {
+	cfg := e.GetSettings()
+	if !cfg.ClipboardSync || e.IsClipboardPaused() {
+		return 0, nil
+	}
+	if len(imgBytes) == 0 || len(imgBytes) > 8*1024*1024 {
+		return 0, nil
+	}
+	if sourceApp != "" {
+		lowerApp := strings.ToLower(sourceApp)
+		for _, blocked := range cfg.ExcludedClipboardApps {
+			if blocked != "" && strings.Contains(lowerApp, strings.ToLower(blocked)) {
+				return 0, nil
+			}
+		}
+	}
+	devs, err := e.store.ListTrustedDevices(false)
+	if err != nil {
+		return 0, err
+	}
+	sent := 0
+	fileName := fmt.Sprintf("clipboard-%d.png", time.Now().UnixMilli())
+	if strings.Contains(strings.ToLower(mimeType), "jpeg") || strings.Contains(strings.ToLower(mimeType), "jpg") {
+		fileName = fmt.Sprintf("clipboard-%d.jpg", time.Now().UnixMilli())
+	}
+	for _, d := range devs {
+		if !d.AllowClipboard {
+			continue
+		}
+		addr := e.bestAddrForDevice(d)
+		if addr == "" {
+			continue
+		}
+		if _, err := e.node.PushClipboardImage(ctx, d, addr, imgBytes, mimeType, fileName); err == nil {
+			sent++
+		}
+	}
+	return sent, nil
 }
 
 // ListAuditLogs returns recent security audit entries.

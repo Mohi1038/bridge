@@ -32,6 +32,7 @@ import dev.bridge.app.server.MobileShareLink
 import dev.bridge.app.server.WebShareServer
 import dev.bridge.app.transfer.BridgeClient
 import dev.bridge.app.ui.theme.BridgeColors
+import dev.bridge.app.ui.theme.BridgeFontMono
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -56,24 +57,20 @@ fun MobileWebShareDialog(
         if (uri != null) pickedUri = uri
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = BridgeColors.Surface,
-        title = {
-            Text("Temporary LAN QR & Drop", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = BridgeColors.TextPrimary)
+    BridgeModalDialog(
+        title = "Temporary LAN QR & Drop",
+        subtitle = "Share with any browser on Wi-Fi without installing Bridge",
+        onDismiss = onDismiss,
+        footer = {
+            TextButton(onClick = onDismiss) { Text("Close", color = BridgeColors.TextPrimary) }
         },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    "Share with an iPhone, iPad, or guest browser on your Wi-Fi without installing Bridge.",
-                    fontSize = 11.sp,
-                    color = BridgeColors.TextSecondary,
-                )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     listOf("download" to "Share via QR", "receive" to "Browser Drop").forEach { (id, label) ->
@@ -118,7 +115,7 @@ fun MobileWebShareDialog(
                             }
                         }
                         Text(link.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = BridgeColors.TextPrimary)
-                        Text(link.url, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = BridgeColors.TextSecondary)
+                        Text(link.url, fontFamily = BridgeFontMono, fontSize = 11.sp, color = BridgeColors.TextSecondary)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Button(
                                 onClick = {
@@ -215,11 +212,7 @@ fun MobileWebShareDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close", color = BridgeColors.TextPrimary) }
-        },
-    )
+        }
 }
 
 @Composable
@@ -281,24 +274,20 @@ fun MobileRemoteBrowseDialog(
         if (peer != null) loadRoots()
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = BridgeColors.Surface,
-        title = {
-            Text(
-                text = if (peer != null) "Files on ${peer.name}" else "Remote Folders",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = BridgeColors.TextPrimary,
-            )
+    BridgeModalDialog(
+        title = if (peer != null) "Files on ${peer.name}" else "Remote Folders",
+        subtitle = "Read-only mTLS 1.3 shared folder browser",
+        onDismiss = onDismiss,
+        footer = {
+            TextButton(onClick = onDismiss) { Text("Close", color = BridgeColors.TextPrimary) }
         },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
                 if (peer == null) {
                     Text("Pair and select your computer first.", fontSize = 12.sp, color = BridgeColors.TextSecondary)
                 } else {
@@ -318,7 +307,7 @@ fun MobileRemoteBrowseDialog(
                         ) {
                             Text(
                                 text = folder.name + if (subPath.isNotBlank()) "/$subPath" else "",
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = BridgeFontMono,
                                 fontSize = 11.sp,
                                 color = BridgeColors.TextPrimary,
                                 modifier = Modifier.weight(1f),
@@ -446,9 +435,5 @@ fun MobileRemoteBrowseDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close", color = BridgeColors.TextPrimary) }
-        },
-    )
+        }
 }

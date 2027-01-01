@@ -1,7 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
+  Battery,
+  BatteryCharging,
+  BellRing,
   Check,
   Clipboard as ClipboardIcon,
   Copy,
@@ -29,7 +34,7 @@ import {
 } from 'lucide-react';
 import { AutomateView } from './components/AutomateView';
 import { BridgeLogo } from './components/BridgeLogo';
-import { CommandSearchDialog } from './components/CommandSearchDialog';
+import { CommandSearchDialog, type CommandAction } from './components/CommandSearchDialog';
 import { HandoffView } from './components/HandoffView';
 import { InboxView } from './components/InboxView';
 import { IncomingTransferDialog } from './components/IncomingTransferDialog';
@@ -37,6 +42,7 @@ import { PairingDialog } from './components/PairingDialog';
 import { RemoteBrowseDialog } from './components/RemoteBrowseDialog';
 import { SendTextDialog } from './components/SendTextDialog';
 import { SettingsDialog } from './components/SettingsDialog';
+import { ToastStack, type ToastItem } from './components/ToastStack';
 import { WebShareDialog } from './components/WebShareDialog';
 import { bridgeApi, isWailsRuntime } from './lib/bridgeApi';
 import { formatBytes, formatEta, formatRelativeTime, formatSpeed, osDisplay } from './lib/format';
@@ -45,11 +51,13 @@ import type {
   AutomationRun,
   ClipboardEntry,
   ConflictPolicy,
+  DiagnosticReport,
   DiscoveredPeer,
   HandoffPackage,
   InboxItem,
   InboxViewMode,
   LocalIdentityInfo,
+  MirroredNotification,
   PendingSession,
   RelayStatus,
   SearchResult,
@@ -67,6 +75,9 @@ const DEFAULT_SETTINGS: Settings = {
   conflictPolicy: 'rename',
   autoAcceptTrusted: false,
   clipboardSync: false,
+  autoSyncScreenshots: false,
+  notificationMirrorEnabled: false,
+  autoCopyOtp: false,
   quietMode: false,
   launchAtStartup: false,
   excludedClipboardApps: ['1Password', 'Bitwarden', 'Keychain Access', 'KeePassXC'],
@@ -82,9 +93,31 @@ function DeviceIcon({ os }: { os: string }) {
   return <Laptop className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />;
 }
 
+export type ThemeMode = 'system' | 'dark' | 'light';
+
+function readStoredTheme(): ThemeMode {
+  try {
+    const saved = localStorage.getItem('bridge-theme');
+    if (saved === 'system' || saved === 'dark' || saved === 'light') return saved;
+  } catch {
+    // Ignore storage access errors in restricted webviews.
+  }
+  return 'system';
+}
+
+function readInboxLastSeenAt(): number {
+  try {
+    const raw = localStorage.getItem('bridge-inbox-last-seen-at');
+    const parsed = raw ? Number(raw) : 0;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export function App() {
   const [section, setSection] = useState<NavSection>('home');
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [theme, setTheme] = useState<ThemeMode>(readStoredTheme);
 
   const [identity, setIdentity] = useState<LocalIdentityInfo | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
@@ -95,7 +128,9 @@ export function App() {
   const [clipboardHistory, setClipboardHistory] = useState<ClipboardEntry[]>([]);
   const [clipboardPaused, setClipboardPaused] = useState(false);
   const [inboxItems, setInboxItems] = useState<InboxItem[]>([]);
-  const [recentInbox, setRecentInbox] = useState<InboxItem[]>([]);
+  const [allActiveInbox, setAllActiveInbox] = useState<InboxItem[]>([]);
+  const [inboxLastSeenAt, setInboxLastSeenAt] = useState<number>(readInboxLastSeenAt);
+  const recentInbox = useMemo(() => allActiveInbox.slice(0, 3), [allActiveInbox]);
   const [inboxView, setInboxView] = useState<InboxViewMode>('all');
   const [inboxKind, setInboxKind] = useState('all');
   const [inboxDevice, setInboxDevice] = useState('');
@@ -104,6 +139,8 @@ export function App() {
   const [automationRules, setAutomationRules] = useState<AutomationRule[]>([]);
   const [automationRuns, setAutomationRuns] = useState<AutomationRun[]>([]);
   const [relayStatus, setRelayStatus] = useState<RelayStatus | null>(null);
+  const [mirroredNotifs, setMirroredNotifs] = useState<MirroredNotification[]>([]);
+  const [activeOtp, setActiveOtp] = useState<MirroredNotification | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
 
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
@@ -112,6 +149,9 @@ export function App() {
   const [clipboardDraft, setClipboardDraft] = useState('');
   const [editingAliasId, setEditingAliasId] = useState<string | null>(null);
   const [editingAliasValue, setEditingAliasValue] = useState('');
+  const [probingDeviceId, setProbingDeviceId] = useState<string | null>(null);
+  const [probeResults, setProbeResults] = useState<Record<string, DiagnosticReport>>({});
+  const [cleaningDuplicates, setCleaningDuplicates] = useState(false);
 
   const [pairDialogOpen, setPairDialogOpen] = useState(false);
   const [pairInitialAddr, setPairInitialAddr] = useState('');
@@ -125,14 +165,44 @@ export function App() {
   const [approvalTransfer, setApprovalTransfer] = useState<TransferRecord | null>(null);
 
   const [dragActive, setDragActive] = useState(false);
+  const [windowDragActive, setWindowDragActive] = useState(false);
+  const windowDragDepth = useRef(0);
+  const [pastedDraft, setPastedDraft] = useState('');
   const [announcement, setAnnouncement] = useState('');
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [bannerError, setBannerError] = useState('');
   const [copiedClipId, setCopiedClipId] = useState('');
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const notify = useCallback((message: string, tone: ToastItem['tone'] = 'info') => {
+    setAnnouncement(message);
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, message, tone }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3400);
+  }, []);
 
   const wailsReady = isWailsRuntime();
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem('bridge-theme', theme);
+    } catch {
+      // Ignore storage access errors.
+    }
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
+    const apply = () => {
+      const resolved = theme === 'system' ? (mq?.matches ? 'dark' : 'light') : theme;
+      document.documentElement.setAttribute('data-theme', resolved);
+    };
+    apply();
+    if (theme !== 'system' || !mq) return;
+    mq.addEventListener('change', apply);
+    return () => mq.removeEventListener('change', apply);
   }, [theme]);
 
   const refreshInbox = useCallback(async () => {
@@ -146,10 +216,10 @@ export function App() {
           query: inboxQuery,
           limit: 200,
         }),
-        bridgeApi.listInboxItems({ view: 'all', limit: 3 }),
+        bridgeApi.listInboxItems({ view: 'all', limit: 50 }),
       ]);
       setInboxItems(filtered ?? []);
-      setRecentInbox(homeRecent ?? []);
+      setAllActiveInbox(homeRecent ?? []);
     } catch {
       // Ignore transient refresh errors; primary sync reports banner errors.
     }
@@ -182,7 +252,7 @@ export function App() {
   const refreshAll = useCallback(async () => {
     if (!isWailsRuntime()) return;
     try {
-      const [id, cfg, trusted, peers, pending, trs, clipHist, paused, filteredInbox, homeInbox, hList, rulesList, runsList, relStat] = await Promise.all([
+      const [id, cfg, trusted, peers, pending, trs, clipHist, paused, filteredInbox, homeInbox, hList, rulesList, runsList, relStat, notifList] = await Promise.all([
         bridgeApi.getIdentity(),
         bridgeApi.getSettings(),
         bridgeApi.listTrustedDevices(false),
@@ -198,11 +268,12 @@ export function App() {
           query: inboxQuery,
           limit: 200,
         }),
-        bridgeApi.listInboxItems({ view: 'all', limit: 3 }),
+        bridgeApi.listInboxItems({ view: 'all', limit: 50 }),
         bridgeApi.listHandoffs('all', 100),
         bridgeApi.listAutomationRules(),
         bridgeApi.listAutomationRuns(50),
         bridgeApi.getRelayStatus(),
+        bridgeApi.listMirroredNotifications(),
       ]);
       setIdentity(id);
       setSettings(cfg);
@@ -213,11 +284,12 @@ export function App() {
       setClipboardHistory(clipHist ?? []);
       setClipboardPaused(paused);
       setInboxItems(filteredInbox ?? []);
-      setRecentInbox(homeInbox ?? []);
+      setAllActiveInbox(homeInbox ?? []);
       setHandoffs(hList ?? []);
       setAutomationRules(rulesList ?? []);
       setAutomationRuns(runsList ?? []);
       setRelayStatus(relStat);
+      setMirroredNotifs(notifList ?? []);
 
       if (!selectedDeviceId && trusted && trusted.length > 0) {
         setSelectedDeviceId(trusted[0].deviceId);
@@ -250,13 +322,13 @@ export function App() {
       }),
       rt.EventsOn('device:paired', () => {
         void refreshAll();
-        setAnnouncement('New device paired and verified.');
+        notify('New device paired and verified.', 'success');
       }),
       rt.EventsOn('pair:pending', (data) => {
         if (data) {
           setPendingPairings((prev) => [...prev.filter((p) => p.sessionId !== (data as PendingSession).sessionId), data as PendingSession]);
           setSection('devices');
-          setAnnouncement('Incoming pairing request awaiting SAS verification.');
+          notify('Incoming pairing request awaiting SAS verification.', 'warning');
         }
       }),
       rt.EventsOn('transfer:updated', (data) => {
@@ -274,14 +346,14 @@ export function App() {
         const tr = data as TransferRecord;
         if (tr?.id) {
           setApprovalTransfer(tr);
-          setAnnouncement(`Incoming transfer from ${tr.peerName}`);
+          notify(`Incoming transfer from ${tr.peerName}`, 'info');
         }
       }),
       rt.EventsOn('clipboard:received', (data) => {
         const entry = data as ClipboardEntry;
         if (entry?.id) {
           setClipboardHistory((prev) => [entry, ...prev.filter((c) => c.id !== entry.id)]);
-          setAnnouncement(`Clipboard item received from ${entry.peerName}`);
+          notify(`Clipboard item received from ${entry.peerName}`, 'info');
         }
       }),
       rt.EventsOn('inbox:updated', () => {
@@ -290,13 +362,13 @@ export function App() {
       rt.EventsOn('webshare:received', (data) => {
         void refreshInbox();
         const msg = (data as { title?: string })?.title;
-        if (msg) setAnnouncement(msg);
+        if (msg) notify(msg, 'success');
       }),
       rt.EventsOn('handoff:received', (data) => {
         const pkg = data as HandoffPackage;
         void refreshHandoffs();
         if (pkg?.title) {
-          setAnnouncement(`Handoff received: ${pkg.title}`);
+          notify(`Handoff received: ${pkg.title}`, 'success');
         }
       }),
       rt.EventsOn('handoff:updated', () => {
@@ -307,11 +379,30 @@ export function App() {
       }),
       rt.EventsOn('automation:confirm', () => {
         void refreshAutomate();
-        setAnnouncement('Automation rule requires your confirmation.');
+        notify('Automation rule requires your confirmation.', 'warning');
       }),
       rt.EventsOn('automation:open_url', (data) => {
         if (typeof data === 'string' && data) {
           void bridgeApi.openSafeURL(data);
+        }
+      }),
+      rt.EventsOn('ui:select_device', (data) => {
+        if (typeof data === 'string' && data) {
+          setSelectedDeviceId(data);
+          setSection('home');
+        }
+      }),
+      rt.EventsOn('device:ping', (data) => {
+        const peerName = (data as { peerName?: string })?.peerName || 'Paired device';
+        notify(`Ping received from ${peerName}`, 'info');
+      }),
+      rt.EventsOn('notification:received', (data) => {
+        const notif = data as MirroredNotification;
+        if (!notif?.id) return;
+        setMirroredNotifs((prev) => [notif, ...prev.filter((n) => n.id !== notif.id)].slice(0, 50));
+        if (notif.otpCode) {
+          setActiveOtp(notif);
+          notify(`2FA code ${notif.otpCode} from ${notif.appName}`, 'success');
         }
       }),
     ];
@@ -319,6 +410,8 @@ export function App() {
     if (rt.OnFileDrop) {
       rt.OnFileDrop((_x, _y, paths) => {
         setDragActive(false);
+        setWindowDragActive(false);
+        windowDragDepth.current = 0;
         if (!paths?.length) return;
         const target = selectedDeviceId || trustedDevices[0]?.deviceId;
         if (!target) {
@@ -327,7 +420,7 @@ export function App() {
         }
         void bridgeApi.sendPaths(target, paths).then(() => {
           setSection('transfers');
-          setAnnouncement(`Started sending ${paths.length} item(s).`);
+          notify(`Started sending ${paths.length} item(s).`, 'success');
         }).catch((err: unknown) => {
           setBannerError(err instanceof Error ? err.message : 'File send failed');
         });
@@ -337,7 +430,7 @@ export function App() {
     return () => {
       for (const off of unsubs) off?.();
     };
-  }, [refreshAll, refreshAutomate, refreshHandoffs, refreshInbox, selectedDeviceId, trustedDevices]);
+  }, [notify, refreshAll, refreshAutomate, refreshHandoffs, refreshInbox, selectedDeviceId, trustedDevices]);
 
   // Global keyboard shortcuts.
   useEffect(() => {
@@ -403,6 +496,30 @@ export function App() {
   }, [transfers, transferFilter, transferQuery]);
 
   const activeTargetId = selectedDeviceId || trustedDevices[0]?.deviceId || '';
+  const activeTargetDevice = useMemo(
+    () => trustedDevices.find((d) => d.deviceId === activeTargetId) ?? null,
+    [trustedDevices, activeTargetId],
+  );
+
+  // Paste-to-send (Cmd/Ctrl+V) on Home when focus is not in an input field.
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (section !== 'home' || !activeTargetId) return;
+      if (pairDialogOpen || settingsOpen || sendTextOpen || webShareOpen || remoteBrowseOpen || searchOpen || approvalTransfer) {
+        return;
+      }
+      const el = document.activeElement as HTMLElement | null;
+      if (el && (['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || el.isContentEditable)) {
+        return;
+      }
+      const text = e.clipboardData?.getData('text/plain')?.trim();
+      if (!text) return;
+      e.preventDefault();
+      setPastedDraft(text);
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [section, activeTargetId, pairDialogOpen, settingsOpen, sendTextOpen, webShareOpen, remoteBrowseOpen, searchOpen, approvalTransfer]);
 
   const handleSelectFiles = async () => {
     if (!activeTargetId) {
@@ -414,7 +531,7 @@ export function App() {
       const tr = await bridgeApi.selectFilesAndSend(activeTargetId);
       if (tr) {
         setSection('transfers');
-        setAnnouncement(`Sending ${tr.totalFiles} file(s) to ${tr.peerName}.`);
+        notify(`Sending ${tr.totalFiles} file(s) to ${tr.peerName}.`, 'success');
       }
     } catch (e) {
       setBannerError(e instanceof Error ? e.message : 'Unable to send files');
@@ -431,7 +548,7 @@ export function App() {
       const tr = await bridgeApi.selectFolderAndSend(activeTargetId);
       if (tr) {
         setSection('transfers');
-        setAnnouncement(`Sending folder (${tr.totalFiles} files) to ${tr.peerName}.`);
+        notify(`Sending folder (${tr.totalFiles} files) to ${tr.peerName}.`, 'success');
       }
     } catch (e) {
       setBannerError(e instanceof Error ? e.message : 'Unable to send folder');
@@ -442,11 +559,24 @@ export function App() {
     const tr = await bridgeApi.sendText(deviceId, text);
     if (tr) {
       setTransfers((prev) => [tr, ...prev.filter((x) => x.id !== tr.id)]);
-      setAnnouncement(`Sent text to ${tr.peerName}.`);
+      notify(`Sent text to ${tr.peerName}.`, 'success');
     }
   };
 
-  const handleRespondApproval = async (transferId: string, accept: boolean, policy: ConflictPolicy) => {
+  const handleRespondApproval = async (
+    transferId: string,
+    accept: boolean,
+    policy: ConflictPolicy,
+    alwaysAccept = false,
+  ) => {
+    const peerId = approvalTransfer?.peerDeviceId;
+    if (accept && alwaysAccept && peerId) {
+      const dev = trustedDevices.find((d) => d.deviceId === peerId);
+      if (dev && !dev.autoAccept) {
+        await bridgeApi.updateTrustedDevice({ ...dev, autoAccept: true });
+        notify(`Auto-accept enabled for ${dev.name} — future transfers arrive automatically.`, 'success');
+      }
+    }
     await bridgeApi.respondIncomingTransfer(transferId, accept, policy);
     setApprovalTransfer(null);
     void refreshAll();
@@ -460,7 +590,7 @@ export function App() {
       const entry = await bridgeApi.pushClipboard(activeTargetId, clipboardDraft);
       setClipboardHistory((prev) => [entry, ...prev]);
       setClipboardDraft('');
-      setAnnouncement('Clipboard item pushed securely.');
+      notify('Clipboard item pushed securely.', 'success');
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : 'Clipboard push blocked');
     }
@@ -470,12 +600,13 @@ export function App() {
     const next = !clipboardPaused;
     await bridgeApi.setClipboardPaused(next);
     setClipboardPaused(next);
-    setAnnouncement(next ? 'Clipboard sync paused.' : 'Clipboard sync resumed.');
+    notify(next ? 'Clipboard sync paused.' : 'Clipboard sync resumed.', 'info');
   };
 
   const handleCopyClipboardEntry = async (entry: ClipboardEntry) => {
     await navigator.clipboard.writeText(entry.content);
     setCopiedClipId(entry.id);
+    notify('Copied to clipboard.', 'success');
     setTimeout(() => setCopiedClipId(''), 1500);
   };
 
@@ -483,7 +614,116 @@ export function App() {
     if (!editingAliasValue.trim()) return;
     await bridgeApi.updateTrustedDevice({ ...dev, name: editingAliasValue.trim() });
     setEditingAliasId(null);
+    notify(`Renamed device to ${editingAliasValue.trim()}.`, 'success');
     void refreshAll();
+  };
+
+  const staleDuplicates = useMemo(() => {
+    const isOnline = (d: TrustedDevice) => Boolean(peerMap.get(d.deviceId)?.online);
+    const freshness = (d: TrustedDevice) => Math.max(d.lastSeenAt || 0, d.pairedAt || 0);
+    const outranks = (a: TrustedDevice, b: TrustedDevice) => {
+      const aOn = isOnline(a);
+      const bOn = isOnline(b);
+      if (aOn !== bOn) return aOn;
+      const aTime = freshness(a);
+      const bTime = freshness(b);
+      if (aTime !== bTime) return aTime > bTime;
+      return a.deviceId < b.deviceId;
+    };
+    return trustedDevices.filter((dev) => {
+      if (isOnline(dev)) return false;
+      const normName = dev.name.trim().toLowerCase();
+      const endpoint = dev.lastIp && dev.port > 0 ? `${dev.lastIp}:${dev.port}` : '';
+      return trustedDevices.some((other) => {
+        if (other.deviceId === dev.deviceId) return false;
+        const otherName = other.name.trim().toLowerCase();
+        const otherEndpoint = other.lastIp && other.port > 0 ? `${other.lastIp}:${other.port}` : '';
+        const sameName = Boolean(normName && otherName && normName === otherName);
+        const sameEndpoint = Boolean(endpoint && otherEndpoint && endpoint === otherEndpoint);
+        return (sameName || sameEndpoint) && outranks(other, dev);
+      });
+    });
+  }, [trustedDevices, peerMap]);
+
+  const handleProbeDevice = async (dev: TrustedDevice) => {
+    const addr = dev.lastIp && dev.port > 0 ? `${dev.lastIp}:${dev.port}` : '';
+    if (!addr) {
+      setProbeResults((prev) => ({
+        ...prev,
+        [dev.deviceId]: {
+          address: '',
+          tcpReachable: false,
+          tcpLatencyMs: 0,
+          tls13Verified: false,
+          error: 'No saved IP address for this device yet.',
+        },
+      }));
+      return;
+    }
+    setProbingDeviceId(dev.deviceId);
+    try {
+      const report = await bridgeApi.probeEndpoint(addr);
+      setProbeResults((prev) => ({ ...prev, [dev.deviceId]: report }));
+    } catch (e) {
+      setProbeResults((prev) => ({
+        ...prev,
+        [dev.deviceId]: {
+          address: addr,
+          tcpReachable: false,
+          tcpLatencyMs: 0,
+          tls13Verified: false,
+          error: e instanceof Error ? e.message : 'Connection probe failed',
+        },
+      }));
+    } finally {
+      setProbingDeviceId((cur) => (cur === dev.deviceId ? null : cur));
+    }
+  };
+
+  const handleCleanDuplicates = async () => {
+    if (staleDuplicates.length === 0 || cleaningDuplicates) return;
+    setCleaningDuplicates(true);
+    try {
+      let removed = 0;
+      for (const dev of staleDuplicates) {
+        await bridgeApi.deleteDevice(dev.deviceId);
+        removed += 1;
+      }
+      setProbeResults((prev) => {
+        const next = { ...prev };
+        for (const dev of staleDuplicates) delete next[dev.deviceId];
+        return next;
+      });
+      notify(`Removed ${removed} offline duplicate device${removed === 1 ? '' : 's'}.`, 'success');
+      await refreshAll();
+    } catch (e) {
+      setBannerError(e instanceof Error ? e.message : 'Failed to clean duplicate devices');
+    } finally {
+      setCleaningDuplicates(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!activeOtp) return;
+    const t = setTimeout(() => setActiveOtp(null), 90_000);
+    return () => clearTimeout(t);
+  }, [activeOtp]);
+
+  const handleDismissNotif = async (id: string) => {
+    setMirroredNotifs((prev) => prev.filter((n) => n.id !== id));
+    if (activeOtp?.id === id) setActiveOtp(null);
+    if (isWailsRuntime()) {
+      await bridgeApi.dismissMirroredNotification(id).catch(() => {});
+    }
+  };
+
+  const handleCopyOtp = async (code: string) => {
+    if (isWailsRuntime()) {
+      await bridgeApi.copyTextToClipboard(code).catch(() => navigator.clipboard.writeText(code));
+    } else {
+      await navigator.clipboard.writeText(code);
+    }
+    notify(`Copied OTP ${code}.`, 'success');
   };
 
   const activeHandoffsCount = useMemo(
@@ -496,9 +736,28 @@ export function App() {
     [automationRuns],
   );
 
+  useEffect(() => {
+    if (section !== 'inbox') return;
+    const latest = Math.max(Date.now(), ...allActiveInbox.map((it) => it.createdAt || 0));
+    setInboxLastSeenAt((prev) => {
+      if (latest <= prev) return prev;
+      try {
+        localStorage.setItem('bridge-inbox-last-seen-at', String(latest));
+      } catch {
+        // Ignore storage access errors.
+      }
+      return latest;
+    });
+  }, [section, allActiveInbox]);
+
+  const unreadInboxCount = useMemo(() => {
+    if (section === 'inbox') return 0;
+    return allActiveInbox.filter((it) => (it.createdAt || 0) > inboxLastSeenAt).length;
+  }, [allActiveInbox, inboxLastSeenAt, section]);
+
   const navItems: { id: NavSection; label: string; icon: typeof Home; badge?: number }[] = [
     { id: 'home', label: 'Home', icon: Home },
-    { id: 'inbox', label: 'Inbox', icon: Inbox, badge: recentInbox.length },
+    { id: 'inbox', label: 'Inbox', icon: Inbox, badge: unreadInboxCount },
     { id: 'handoff', label: 'Handoff', icon: Share2, badge: activeHandoffsCount },
     { id: 'transfers', label: 'Transfers', icon: FileUp, badge: activeTransfers.length },
     { id: 'clipboard', label: 'Clipboard', icon: ClipboardIcon },
@@ -524,8 +783,177 @@ export function App() {
 
   const isMac = (identity?.os ?? '').toLowerCase() === 'darwin' || navigator.platform.toLowerCase().includes('mac');
 
+  const cycleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next: ThemeMode = prev === 'system' ? 'dark' : prev === 'dark' ? 'light' : 'system';
+      const label = next === 'system' ? 'System' : next === 'dark' ? 'Dark' : 'Light';
+      notify(`Theme switched to ${label}.`, 'info');
+      return next;
+    });
+  }, [notify]);
+
+  const commandActions = useMemo<CommandAction[]>(() => {
+    const mod = isMac ? '⌘' : 'Ctrl+';
+    const nextThemeLabel = theme === 'system' ? 'Dark' : theme === 'dark' ? 'Light' : 'System';
+    return [
+      {
+        id: 'pair',
+        label: 'Pair Device',
+        subtitle: 'Scan QR or connect by IP with SAS verification',
+        keywords: ['connect', 'qr', 'ip', 'add'],
+        icon: <Plus className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => {
+          setPairInitialAddr('');
+          setPairDialogOpen(true);
+        },
+      },
+      {
+        id: 'send-files',
+        label: 'Send Files',
+        subtitle: activeTargetDevice ? `To ${activeTargetDevice.name}` : 'Pick a trusted device first',
+        keywords: ['upload', 'transfer', 'file'],
+        icon: <FileUp className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => void handleSelectFiles(),
+      },
+      {
+        id: 'send-folder',
+        label: 'Send Folder',
+        subtitle: activeTargetDevice ? `To ${activeTargetDevice.name}` : 'Pick a trusted device first',
+        keywords: ['directory', 'transfer', 'folder'],
+        icon: <FolderUp className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => void handleSelectFolder(),
+      },
+      {
+        id: 'send-text',
+        label: 'Send Text / Link',
+        subtitle: 'Send a note or URL directly to a peer',
+        keywords: ['note', 'url', 'message', 'paste'],
+        icon: <Send className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => setSendTextOpen(true),
+      },
+      {
+        id: 'qr-share',
+        label: 'Create Temporary QR Share',
+        subtitle: 'Share files with any browser on local Wi-Fi',
+        keywords: ['webshare', 'browser', 'link', 'qr'],
+        icon: <QrCode className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => {
+          setWebShareMode('download');
+          setWebShareOpen(true);
+        },
+      },
+      {
+        id: 'cycle-theme',
+        label: `Switch Theme to ${nextThemeLabel}`,
+        subtitle: `Current: ${theme} (System → Dark → Light)`,
+        keywords: ['theme', 'appearance', 'dark', 'light', 'system'],
+        icon: <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: cycleTheme,
+      },
+      {
+        id: 'settings',
+        label: 'Open Settings',
+        subtitle: 'Identity, theme, relay, conflict policy',
+        shortcut: `${mod},`,
+        keywords: ['preferences', 'config', 'relay'],
+        icon: <SettingsIcon className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => setSettingsOpen(true),
+      },
+      {
+        id: 'nav-inbox',
+        label: 'Go to Inbox',
+        shortcut: `${mod}2`,
+        keywords: ['navigate', 'jump', 'ocr', 'notes'],
+        icon: <Inbox className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => setSection('inbox'),
+      },
+      {
+        id: 'nav-handoff',
+        label: 'Go to Handoff',
+        shortcut: `${mod}3`,
+        keywords: ['navigate', 'jump', 'resume'],
+        icon: <Share2 className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => setSection('handoff'),
+      },
+      {
+        id: 'nav-transfers',
+        label: 'Go to Transfers',
+        shortcut: `${mod}4`,
+        keywords: ['navigate', 'jump', 'history', 'progress'],
+        icon: <FileUp className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => setSection('transfers'),
+      },
+      {
+        id: 'nav-clipboard',
+        label: 'Go to Clipboard',
+        shortcut: `${mod}5`,
+        keywords: ['navigate', 'jump', 'copy'],
+        icon: <ClipboardIcon className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => setSection('clipboard'),
+      },
+      {
+        id: 'nav-devices',
+        label: 'Go to Devices',
+        shortcut: `${mod}6`,
+        keywords: ['navigate', 'jump', 'peers', 'diagnose'],
+        icon: <Laptop className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => setSection('devices'),
+      },
+      {
+        id: 'nav-automate',
+        label: 'Go to Automate',
+        shortcut: `${mod}7`,
+        keywords: ['navigate', 'jump', 'rules'],
+        icon: <Zap className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => setSection('automate'),
+      },
+    ];
+  }, [activeTargetDevice, cycleTheme, handleSelectFiles, handleSelectFolder, isMac, theme]);
+
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+    <div
+      className="relative flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+      onDragEnter={(e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return;
+        e.preventDefault();
+        windowDragDepth.current += 1;
+        setWindowDragActive(true);
+      }}
+      onDragOver={(e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return;
+        e.preventDefault();
+      }}
+      onDragLeave={(e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return;
+        windowDragDepth.current = Math.max(0, windowDragDepth.current - 1);
+        if (windowDragDepth.current === 0) {
+          setWindowDragActive(false);
+        }
+      }}
+      onDrop={() => {
+        windowDragDepth.current = 0;
+        setWindowDragActive(false);
+        setDragActive(false);
+      }}
+    >
+      {/* Full-window drag-and-drop overlay */}
+      {windowDragActive && (
+        <div
+          className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-[var(--bg-canvas)]/85 backdrop-blur-sm"
+          aria-hidden="true"
+        >
+          <div className="flex flex-col items-center gap-3 rounded-xl border-2 border-dashed border-[var(--text-primary)] bg-[var(--bg-surface)] px-12 py-10 text-center shadow-xl">
+            <FileUp className="h-8 w-8 text-[var(--text-primary)]" />
+            <p className="text-base font-semibold text-[var(--text-primary)]">
+              {activeTargetDevice ? `Drop to send to ${activeTargetDevice.name}` : 'Pair a device to send files'}
+            </p>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Direct TLS 1.3 transfer · SHA-256 verified
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Live screen-reader status announcer */}
       <div className="visually-hidden" aria-live="polite" aria-atomic="true">
         {announcement}
@@ -653,6 +1081,46 @@ export function App() {
           </div>
         </header>
 
+        {activeOtp && activeOtp.otpCode && (
+          <div
+            role="status"
+            className="mx-6 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--accent-success)]/60 bg-[var(--bg-surface)] px-4 py-3 text-xs"
+          >
+            <div className="flex flex-wrap items-center gap-2.5">
+              <ShieldCheck className="h-4 w-4 text-[var(--accent-success)]" aria-hidden="true" />
+              <span className="font-medium text-[var(--text-primary)]">
+                {activeOtp.appName} · {activeOtp.peerName}
+              </span>
+              <span className="mono tabular-nums rounded border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-sm font-semibold tracking-widest text-[var(--text-primary)]">
+                {activeOtp.otpCode}
+              </span>
+              {settings.autoCopyOtp && (
+                <span className="rounded bg-[var(--accent-success)]/15 px-2 py-0.5 text-[10px] font-medium text-[var(--accent-success)]">
+                  Auto-copied
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyOtp(activeOtp.otpCode ?? '')}
+                className="flex items-center gap-1 rounded bg-[var(--text-primary)] px-3 py-1 text-xs font-semibold text-[var(--bg-canvas)] hover:opacity-90"
+              >
+                <Copy className="h-3 w-3" aria-hidden="true" />
+                <span>Copy Code</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveOtp(null)}
+                aria-label="Dismiss OTP banner"
+                className="rounded p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {bannerError && (
           <div
             role="alert"
@@ -706,8 +1174,59 @@ export function App() {
                 </div>
 
                 {trustedDevices.length === 0 && unpairedPeers.length === 0 ? (
-                  <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 text-xs text-[var(--text-secondary)]">
-                    No paired devices yet. Click <strong className="text-[var(--text-primary)]">Pair Device</strong> to display a single-use QR code or enter a LAN IP address.
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                      <div className="space-y-1.5">
+                        <span className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[11px] font-semibold text-[var(--text-primary)]">
+                          1
+                        </span>
+                        <p className="text-xs font-medium text-[var(--text-primary)]">Install Bridge on your phone</p>
+                        <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                          Open Bridge on Android or another desktop on the same Wi-Fi network.
+                        </p>
+                      </div>
+                      <div className="space-y-1.5">
+                        <span className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[11px] font-semibold text-[var(--text-primary)]">
+                          2
+                        </span>
+                        <p className="text-xs font-medium text-[var(--text-primary)]">Scan the single-use QR</p>
+                        <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                          Pairs with mutual TLS 1.3 and ECDSA P-256 key pinning — zero accounts or cloud.
+                        </p>
+                      </div>
+                      <div className="space-y-1.5">
+                        <span className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[11px] font-semibold text-[var(--text-primary)]">
+                          3
+                        </span>
+                        <p className="text-xs font-medium text-[var(--text-primary)]">Drop files, folders, or text</p>
+                        <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                          Drag anywhere onto this window or press {isMac ? '⌘V' : 'Ctrl+V'} to send clipboard text instantly.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-4">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPairInitialAddr('');
+                          setPairDialogOpen(true);
+                        }}
+                        className="flex items-center gap-1.5 rounded-md bg-[var(--text-primary)] px-3.5 py-2 text-xs font-semibold text-[var(--bg-canvas)] hover:opacity-90"
+                      >
+                        <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Show Pairing QR</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPairInitialAddr('192.168.');
+                          setPairDialogOpen(true);
+                        }}
+                        className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                      >
+                        Enter LAN IP
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -720,6 +1239,15 @@ export function App() {
                           key={dev.deviceId}
                           type="button"
                           onClick={() => setSelectedDeviceId(dev.deviceId)}
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            setSelectedDeviceId(dev.deviceId);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            const txt = e.dataTransfer.getData('text/plain');
+                            if (txt) void handleSendText(dev.deviceId, txt);
+                          }}
                           className={`flex flex-col justify-between rounded-md border p-4 text-left transition-colors ${
                             selected
                               ? 'border-[var(--text-primary)] bg-[var(--bg-elevated)]'
@@ -735,7 +1263,26 @@ export function App() {
                               <Star className="h-3.5 w-3.5 fill-current text-[var(--accent-warning)]" aria-label="Favorite" />
                             )}
                           </div>
-                          <div className="mt-3 flex items-center justify-between text-xs text-[var(--text-secondary)]">
+                          <div className="mt-1.5 flex items-center justify-between gap-2 mono tabular-nums text-[10px] text-[var(--text-secondary)]">
+                            <span>
+                              {dev.deviceId.slice(0, 4).toUpperCase()} · {dev.deviceId.slice(4, 8).toUpperCase()}
+                              {isOnline && live?.latencyMs ? ` · ${live.latencyMs}ms` : ''}
+                            </span>
+                            {live?.batteryLevel !== undefined && (
+                              <span
+                                className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)]"
+                                title={live.charging ? 'Charging' : 'Battery level'}
+                              >
+                                {live.charging ? (
+                                  <BatteryCharging className="h-3 w-3 text-[var(--accent-success)]" aria-hidden="true" />
+                                ) : (
+                                  <Battery className="h-3 w-3" aria-hidden="true" />
+                                )}
+                                <span>{live.batteryLevel}%</span>
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-2.5 flex items-center justify-between text-xs text-[var(--text-secondary)]">
                             <span className="flex items-center gap-1.5">
                               <span
                                 className={`inline-block h-1.5 w-1.5 rounded-full ${
@@ -787,6 +1334,41 @@ export function App() {
                   </div>
                 )}
               </section>
+
+              {/* Paste-to-send confirmation strip */}
+              {pastedDraft && activeTargetDevice && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-3 text-xs">
+                  <div className="min-w-0 flex-1">
+                    <p className="font-medium text-[var(--text-primary)]">
+                      Pasted text ready for {activeTargetDevice.name}
+                    </p>
+                    <p className="mono mt-0.5 truncate text-[11px] text-[var(--text-secondary)]">
+                      {pastedDraft.slice(0, 140)}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPastedDraft('')}
+                      className="rounded border border-[var(--border-subtle)] px-2.5 py-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    >
+                      Dismiss
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const txt = pastedDraft;
+                        setPastedDraft('');
+                        void handleSendText(activeTargetDevice.deviceId, txt);
+                      }}
+                      className="flex items-center gap-1.5 rounded bg-[var(--text-primary)] px-3 py-1.5 font-semibold text-[var(--bg-canvas)] hover:opacity-90"
+                    >
+                      <Send className="h-3 w-3" aria-hidden="true" />
+                      <span>Send</span>
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Dropzone */}
               <div
@@ -897,6 +1479,65 @@ export function App() {
                           {item.kind} · {item.sourceDeviceName || 'Local'} · {formatRelativeTime(item.updatedAt)}
                         </div>
                       </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* Phone Notifications Preview */}
+              {mirroredNotifs.length > 0 && (
+                <section aria-label="Phone notifications" className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-xs font-medium uppercase tracking-wider text-[var(--text-secondary)]">
+                      Phone Notifications
+                    </h2>
+                    <span className="text-[11px] text-[var(--text-secondary)]">
+                      {mirroredNotifs.length} mirrored
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {mirroredNotifs.slice(0, 4).map((n) => (
+                      <div
+                        key={n.id}
+                        className="flex items-start justify-between gap-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-medium text-[var(--text-primary)]">{n.appName}</span>
+                            <span className="text-[11px] text-[var(--text-secondary)]">
+                              {n.peerName} · {formatRelativeTime(n.receivedAt)}
+                            </span>
+                            {n.otpCode && (
+                              <span className="mono rounded border border-[var(--accent-success)]/50 bg-[var(--accent-success)]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-success)]">
+                                OTP {n.otpCode}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 truncate text-[var(--text-primary)]">{n.title}</div>
+                          {n.body && (
+                            <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)]">{n.body}</div>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {n.otpCode && (
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyOtp(n.otpCode ?? '')}
+                              className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                            >
+                              Copy OTP
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            aria-label="Dismiss notification"
+                            onClick={() => void handleDismissNotif(n.id)}
+                            className="rounded p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          >
+                            <X className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
                     ))}
                   </div>
                 </section>
@@ -1281,14 +1922,25 @@ export function App() {
                           <span>·</span>
                           <span>{formatRelativeTime(entry.createdAt)}</span>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => void handleCopyClipboardEntry(entry)}
-                          className="flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[var(--text-primary)]"
-                        >
-                          {copiedClipId === entry.id ? <Check className="h-3 w-3 text-[var(--accent-success)]" aria-hidden="true" /> : <Copy className="h-3 w-3" aria-hidden="true" />}
-                          <span>{copiedClipId === entry.id ? 'Copied' : 'Copy'}</span>
-                        </button>
+                        {entry.contentType === 'image' ? (
+                          <button
+                            type="button"
+                            onClick={() => void bridgeApi.openTransferLocation(entry.content)}
+                            className="flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[var(--text-primary)]"
+                          >
+                            <FolderOpen className="h-3 w-3" aria-hidden="true" />
+                            <span>Reveal Image</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyClipboardEntry(entry)}
+                            className="flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[var(--text-primary)]"
+                          >
+                            {copiedClipId === entry.id ? <Check className="h-3 w-3 text-[var(--accent-success)]" aria-hidden="true" /> : <Copy className="h-3 w-3" aria-hidden="true" />}
+                            <span>{copiedClipId === entry.id ? 'Copied' : 'Copy'}</span>
+                          </button>
+                        )}
                       </div>
                       <pre className="mono mt-2 max-h-32 overflow-x-auto whitespace-pre-wrap break-all rounded bg-[var(--bg-canvas)] p-2.5 text-xs text-[var(--text-primary)]">
                         {entry.content}
@@ -1354,7 +2006,7 @@ export function App() {
                           </span>
                         </div>
                       </div>
-                      <div className="flex gap-2">
+                      <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
                           onClick={() => void bridgeApi.rejectPendingPairing(sess.sessionId).then(refreshAll)}
@@ -1365,9 +2017,24 @@ export function App() {
                         <button
                           type="button"
                           onClick={() => void bridgeApi.confirmPendingPairing(sess.sessionId).then(refreshAll)}
+                          className="rounded border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
+                        >
+                          Confirm (Ask Each Time)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void bridgeApi.confirmPendingPairing(sess.sessionId).then(async (dev) => {
+                              if (dev && !dev.autoAccept) {
+                                await bridgeApi.updateTrustedDevice({ ...dev, autoAccept: true });
+                              }
+                              notify(`Paired with ${dev?.name ?? sess.peer.name} (auto-accept on).`, 'success');
+                              return refreshAll();
+                            })
+                          }
                           className="rounded bg-[var(--text-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--bg-canvas)]"
                         >
-                          Confirm &amp; Trust
+                          Confirm &amp; Auto-Accept
                         </button>
                       </div>
                     </div>
@@ -1379,6 +2046,29 @@ export function App() {
                 <h2 className="text-xs font-medium uppercase tracking-wider text-[var(--text-secondary)]">
                   Trusted Devices
                 </h2>
+                {staleDuplicates.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--accent-warning)]/50 bg-[var(--bg-surface)] px-4 py-3 text-xs">
+                    <div className="flex items-start gap-2.5 text-[var(--accent-warning)]">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                      <div>
+                        <div className="font-medium">
+                          {staleDuplicates.length} offline duplicate device{staleDuplicates.length === 1 ? '' : 's'} detected
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                          Older offline entries share the same name or IP:port as an active device.
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={cleaningDuplicates}
+                      onClick={() => void handleCleanDuplicates()}
+                      className="rounded border border-[var(--accent-warning)]/60 bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--accent-warning)] hover:border-[var(--accent-warning)] disabled:opacity-60"
+                    >
+                      {cleaningDuplicates ? 'Cleaning…' : 'Clean Offline Duplicates'}
+                    </button>
+                  </div>
+                )}
                 {trustedDevices.length === 0 ? (
                   <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 text-xs text-[var(--text-secondary)]">
                     No trusted devices paired yet.
@@ -1387,6 +2077,11 @@ export function App() {
                   <ul className="space-y-2.5">
                     {trustedDevices.map((dev) => {
                       const live = peerMap.get(dev.deviceId);
+                      const probe = probeResults[dev.deviceId];
+                      const isProbing = probingDeviceId === dev.deviceId;
+                      const idMatch = Boolean(probe?.peerId && probe.peerId === dev.deviceId);
+                      const idMismatch = Boolean(probe?.peerId && probe.peerId !== dev.deviceId);
+                      const probeFailed = Boolean(probe && (!probe.tcpReachable || !probe.tls13Verified || probe.error));
                       return (
                         <li key={dev.deviceId} className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
                           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1430,6 +2125,19 @@ export function App() {
                                 <span className="text-xs text-[var(--text-secondary)]">
                                   {live?.online ? 'Online' : 'Offline'}
                                 </span>
+                                {live?.batteryLevel !== undefined && (
+                                  <span
+                                    className="mono tabular-nums inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)]"
+                                    title={live.charging ? 'Charging' : 'Battery level'}
+                                  >
+                                    {live.charging ? (
+                                      <BatteryCharging className="h-3 w-3 text-[var(--accent-success)]" aria-hidden="true" />
+                                    ) : (
+                                      <Battery className="h-3 w-3" aria-hidden="true" />
+                                    )}
+                                    <span>{live.batteryLevel}%</span>
+                                  </span>
+                                )}
                               </div>
                               <p className="mono tabular-nums mt-1 text-[11px] text-[var(--text-secondary)]">
                                 Pin: {dev.certSha256.slice(0, 16)}… · {dev.lastIp || 'No IP'}:{dev.port}
@@ -1437,6 +2145,30 @@ export function App() {
                             </div>
 
                             <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void bridgeApi
+                                    .pingDevice(dev.deviceId, 'ring')
+                                    .then(() => notify(`Ringing ${dev.name}…`, 'success'))
+                                    .catch((err: unknown) =>
+                                      setBannerError(err instanceof Error ? err.message : 'Ping failed'),
+                                    )
+                                }
+                                className="flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                              >
+                                <BellRing className="h-3 w-3" aria-hidden="true" />
+                                <span>Ping</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isProbing}
+                                onClick={() => void handleProbeDevice(dev)}
+                                className="flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-60"
+                              >
+                                <Activity className={`h-3 w-3 ${isProbing ? 'animate-pulse' : ''}`} aria-hidden="true" />
+                                <span>{isProbing ? 'Testing…' : 'Test Connection'}</span>
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1489,15 +2221,89 @@ export function App() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => void bridgeApi.revokeDevice(dev.deviceId).then(refreshAll)}
+                                onClick={() =>
+                                  void bridgeApi.revokeDevice(dev.deviceId).then(() => {
+                                    notify(`Revoked ${dev.name}.`, 'warning');
+                                    return refreshAll();
+                                  })
+                                }
                                 aria-label={`Revoke ${dev.name}`}
+                                className="flex items-center gap-1 rounded border border-[var(--border-subtle)] px-2.5 py-1 text-[var(--accent-warning)] hover:bg-[var(--bg-elevated)]"
+                              >
+                                <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                                <span>Revoke</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void bridgeApi.deleteDevice(dev.deviceId).then(() => {
+                                    notify(`Removed ${dev.name}.`, 'info');
+                                    return refreshAll();
+                                  })
+                                }
+                                aria-label={`Remove ${dev.name}`}
                                 className="flex items-center gap-1 rounded border border-[var(--border-subtle)] px-2.5 py-1 text-[var(--accent-danger)] hover:bg-[var(--bg-elevated)]"
                               >
                                 <Trash2 className="h-3 w-3" aria-hidden="true" />
-                                <span>Revoke</span>
+                                <span>Remove</span>
                               </button>
                             </div>
                           </div>
+                          {probe && (
+                            <div
+                              className={`mt-3 flex flex-wrap items-start justify-between gap-2 rounded border px-3 py-2 text-[11px] ${
+                                idMatch && !probeFailed
+                                  ? 'border-[var(--accent-success)]/45 bg-[var(--bg-canvas)] text-[var(--accent-success)]'
+                                  : idMismatch
+                                    ? 'border-[var(--accent-warning)]/50 bg-[var(--bg-canvas)] text-[var(--accent-warning)]'
+                                    : 'border-[var(--accent-danger)]/45 bg-[var(--bg-canvas)] text-[var(--accent-danger)]'
+                              }`}
+                            >
+                              <div className="space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-2 font-medium">
+                                  <span className="mono tabular-nums">
+                                    {probe.tcpReachable ? `TCP ${probe.tcpLatencyMs}ms` : 'TCP unreachable'}
+                                  </span>
+                                  <span>·</span>
+                                  <span>{probe.tls13Verified ? 'TLS 1.3 Verified' : 'TLS not verified'}</span>
+                                  {idMatch && (
+                                    <>
+                                      <span>·</span>
+                                      <span>Identity matches</span>
+                                    </>
+                                  )}
+                                  {idMismatch && (
+                                    <>
+                                      <span>·</span>
+                                      <span>Different device ID at this IP — phone may have been reinstalled</span>
+                                    </>
+                                  )}
+                                </div>
+                                {probeFailed && (
+                                  <div className="text-[var(--text-secondary)]">
+                                    {probe.error ? `${probe.error} · ` : ''}
+                                    {isMac
+                                      ? 'Check macOS Local Network permission and ensure both devices share the same Wi-Fi.'
+                                      : 'Ensure both devices share the same Wi-Fi and firewall allows the Bridge port.'}
+                                  </div>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                aria-label={`Dismiss diagnostics for ${dev.name}`}
+                                onClick={() =>
+                                  setProbeResults((prev) => {
+                                    const next = { ...prev };
+                                    delete next[dev.deviceId];
+                                    return next;
+                                  })
+                                }
+                                className="rounded p-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                              >
+                                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          )}
                         </li>
                       );
                     })}
@@ -1568,7 +2374,10 @@ export function App() {
           return await bridgeApi.searchUniversal({ query: q, sourceType, limit: 35 });
         }}
         onSelectResult={handleSelectSearchHit}
+        actions={commandActions}
       />
+
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

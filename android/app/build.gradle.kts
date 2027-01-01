@@ -18,7 +18,7 @@ val releaseSigningConfigured = listOf(
 val releaseVersionRaw = providers.environmentVariable("BRIDGE_RELEASE_VERSION").orNull
     ?.takeIf { it.startsWith("v") }
     ?.removePrefix("v")
-val appVersionName = releaseVersionRaw?.takeIf { Regex("""^\d+\.\d+\.\d+$""").matches(it) } ?: "0.2.3"
+val appVersionName = releaseVersionRaw?.takeIf { Regex("""^\d+\.\d+\.\d+$""").matches(it) } ?: "0.3.0"
 val appVersionCode = appVersionName.split('.').let { parts ->
     val major = parts.getOrNull(0)?.toIntOrNull() ?: 0
     val minor = parts.getOrNull(1)?.toIntOrNull() ?: 2
@@ -103,7 +103,7 @@ dependencies {
     // Networking & TLS 1.3 + Certificate Pinning
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("org.bouncycastle:bcpkix-jdk18on:1.87")
-    implementation("com.google.zxing:core:3.5.3")
+    implementation("com.google.zxing:core:3.6.0")
 
     // CameraX for local QR pairing scanner (zero Play Services)
     val cameraVersion = "1.4.1"
@@ -114,7 +114,7 @@ dependencies {
 
     // Document scanning: edge detection, perspective correction, and PDF generation run
     // on-device via Google Play services; OCR uses the bundled (offline) ML Kit Latin model.
-    implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0-beta1")
+    implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
     implementation("com.google.mlkit:text-recognition:16.0.1")
 
     testImplementation("junit:junit:4.13.2")
