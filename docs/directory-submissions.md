@@ -1,41 +1,30 @@
 # Directory & Package Manager Submission Kits
 
-Copy-paste metadata and submission checklists for listing **Bridge** (`v0.3.0`) across Android repositories, Windows package managers, software directories, and GitHub awesome lists.
+Copy-paste metadata and submission checklists for listing **Bridge** (`v0.3.0`) across Android auto-updaters, Windows/macOS package managers, software directories, and GitHub awesome lists.
 
 ---
 
-## 1. IzzyOnDroid (Android)
+## 1. Obtainium (Android Auto-Updates) — Active
 
-Fastlane metadata is already committed at [`fastlane/metadata/android/en-US/`](../fastlane/metadata/android/en-US/):
-- `title.txt` — `Bridge`
-- `short_description.txt` — 80-char tagline
-- `full_description.txt` — full feature + Play Services ML Kit transparency note
-- `changelogs/3000.txt` — release notes for `v0.3.0` (`versionCode 3000`)
-- `images/icon.png` — 512×512 app icon
-- `images/phoneScreenshots/1.png`, `2.png`, `3.png` — studio screenshots
+Bridge publishes signed release APKs directly on GitHub Releases (`Bridge-v*-android.apk`) with zero extra restrictions. Users can track updates automatically with [Obtainium](https://github.com/ImranR98/Obtainium):
 
-**1-click App Request issue:** [Open pre-filled IzzyOnDroid issue](https://gitlab.com/IzzyOnDroid/repo/-/issues/new?issue%5Btitle%5D=New%20App%3A%20Bridge%20%28dev.bridge.app%29&issue%5Bdescription%5D=Repo%3A%20https%3A%2F%2Fgithub.com%2FMohi1038%2Fbridge%0AReleases%3A%20https%3A%2F%2Fgithub.com%2FMohi1038%2Fbridge%2Freleases%2Ftag%2Fv0.3.0%0AFastlane%20metadata%3A%20https%3A%2F%2Fgithub.com%2FMohi1038%2Fbridge%2Ftree%2Fmain%2Ffastlane%2Fmetadata%2Fandroid%2Fen-US%0AChangelog%3A%20https%3A%2F%2Fgithub.com%2FMohi1038%2Fbridge%2Fblob%2Fmain%2Ffastlane%2Fmetadata%2Fandroid%2Fen-US%2Fchangelogs%2F3000.txt%0ALicense%3A%20MIT%0ANote%3A%20Document%20scanning%20uses%20play-services-mlkit-document-scanner%3B%20core%20mTLS%20transfer%2C%20Web%20Share%2C%20and%20relay%20work%20without%20Play%20Services.)
-
-**Submission repo:** `https://gitlab.com/IzzyOnDroid/repo` (open a new issue using the *App Request* template).
-
-**Template details:**
-- **Package ID:** `dev.bridge.app`
+- **Importable JSON file:** [`docs/bridge-obtainium.json`](bridge-obtainium.json)
+- **Raw 1-click import URL:** `https://raw.githubusercontent.com/Mohi1038/bridge/main/docs/bridge-obtainium.json`
 - **Source URL:** `https://github.com/Mohi1038/bridge`
-- **Releases / APK:** `https://github.com/Mohi1038/bridge/releases/tag/v0.3.0` (`Bridge-v0.3.0-android.apk`)
-- **License:** MIT
-- **Category:** Connectivity / File Transfer
-- **Anti-Feature / Dependency Note:** Document scanning and offline OCR use `com.google.android.gms:play-services-mlkit-document-scanner` (Google Play Services). Core pairing, mTLS 1.3 file transfers, Web Share, and relay networking work without Play Services or accounts.
+- **Latest APK:** [`Bridge-v0.3.0-android.apk`](https://github.com/Mohi1038/bridge/releases/tag/v0.3.0) (`versionCode 3000`)
+
+> **Why not IzzyOnDroid?** IzzyOnDroid migrated off GitLab to Codeberg (`codeberg.org/IzzyOnDroid/repodata`). Its App Inclusion Policy explicitly rejects apps whose code was written in part with generative AI, enforces a 30 MB rule-of-thumb single-APK limit (`Bridge-v0.3.0-android.apk` is ~32 MB), and discourages `play-services-mlkit-document-scanner` / `mlkit:text-recognition`. Obtainium (and Google Play Store when ready) are the right Android channels for Bridge.
 
 ---
 
 ## 2. WinGet (`microsoft/winget-pkgs`)
 
-Ready-to-submit `ManifestVersion: 1.6.0` manifests are committed at [`packaging/winget/`](../packaging/winget/):
+Ready-to-submit `ManifestVersion: 1.28.0` manifests are committed at [`packaging/winget/`](../packaging/winget/):
 - `Mohi1038.Bridge.yaml`
 - `Mohi1038.Bridge.installer.yaml` (SHA-256 verified against `v0.3.0`: `1CACBE2F44EBF62C53215643B472B78964347DD4570B81AB0917E50FF3D0BAF0`)
 - `Mohi1038.Bridge.locale.en-US.yaml`
 
-**Active upstream PR:** [microsoft/winget-pkgs#522972](https://github.com/microsoft/winget-pkgs/pull/522972) (from branch `Mohi1038:bridge-0.3.0` — sign Microsoft's CLA on the PR to unblock validation).
+**Active upstream PR:** [microsoft/winget-pkgs#522972](https://github.com/microsoft/winget-pkgs/pull/522972) (CLA signed; waiting for Microsoft's `GitHubRateLimited` validation pipeline to finish).
 
 *(For future releases, `wingetcreate update Mohi1038.Bridge --version X.Y.Z --urls https://github.com/Mohi1038/bridge/releases/download/vX.Y.Z/Bridge-vX.Y.Z-windows-amd64.exe` automates updates.)*
 
@@ -46,7 +35,8 @@ Ready-to-submit `ManifestVersion: 1.6.0` manifests are committed at [`packaging/
 **Submit URL:** `https://alternativeto.net/manage/add/`
 
 - **Name:** `Bridge`
-- **Official Website:** `https://github.com/Mohi1038/bridge`
+- **Official Website:** `https://mohi1038.github.io/bridge/`
+- **Source Code:** `https://github.com/Mohi1038/bridge`
 - **License:** Open Source (MIT)
 - **Platforms:** macOS, Windows, Linux, Android, Chrome/Chromium Extension, Self-Hosted (Docker)
 - **Categories:** File Sharing, Clipboard Manager, Document Scanner, LAN Messenger
@@ -59,17 +49,15 @@ Ready-to-submit `ManifestVersion: 1.6.0` manifests are committed at [`packaging/
 
 ## 4. GitHub Awesome Lists
 
-### `awesome-selfhosted/awesome-selfhosted`
-Open a PR adding an entry under **File Transfer & Synchronization** (check repo alphabetical order & `awesome-selfhosted-data` format before submitting):
+### Submitted PRs
+- **`jaywcjlove/awesome-mac`:** [PR #7137](https://github.com/jaywcjlove/awesome-mac/pull/7137) — added alphabetically under **File Sharing** across `README.md`, `README-zh.md`, `README-ja.md`, and `README-ko.md`.
+- **`serhii-londar/open-source-mac-os-apps`:** [PR #3418](https://github.com/serhii-londar/open-source-mac-os-apps/pull/3418) — added alphabetically to `applications.json` under `sharing-files` and `utilities`.
 
-```markdown
-- [Bridge](https://github.com/Mohi1038/bridge) - Local-first Mac/PC and Android file transfer, notification/2FA OTP mirroring, image clipboard, offline OCR inbox, and browser handoff layer with a 1-click self-hostable zero-knowledge TLS 1.3 passthrough relay. ([Source Code](https://github.com/Mohi1038/bridge)) `MIT` `Go/Docker`
-```
+### Human-Only Submissions (Manual Only)
+Both repositories below explicitly prohibit AI-submitted PRs, so open them yourself when ready:
 
-### `pluja/awesome-privacy` (or similar privacy directories)
-```markdown
-- [Bridge](https://github.com/Mohi1038/bridge) - Open-source, zero-account, zero-telemetry Mac/PC ↔ Android file transfer, notification/OTP mirroring, image clipboard, and OCR inbox using mutual TLS 1.3 with SPKI pinning, secret/OTP clipboard guards, and an optional zero-knowledge relay.
-```
+- **`Lissy93/awesome-privacy`:** Edit `awesome-privacy.yml` manually following [`.github/CONTRIBUTING.md`](https://github.com/Lissy93/awesome-privacy/blob/main/.github/CONTRIBUTING.md) (write the description and PR body yourself).
+- **`awesome-selfhosted/awesome-selfhosted-data`:** Requires the first release to be **more than 4 months old** (Bridge becomes eligible in **April 2027**) and requires a human-authored `software/bridge.yml` + PR per [`CONTRIBUTING.md`](https://github.com/awesome-selfhosted/awesome-selfhosted-data/blob/master/CONTRIBUTING.md).
 
 ---
 
